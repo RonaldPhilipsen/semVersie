@@ -1,3 +1,5 @@
+# Forgejo runs this workflow. The push mirror of the repository copies the
+# branches and the tags to GitHub, where GitHub Actions is off.
 name: 'Release'
 
 on:
@@ -8,14 +10,11 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
-permissions: {}
 
 jobs:
   semVersie:
     name: semVersie
     runs-on: semversie-runner
-    permissions:
-      contents: read
     outputs:
       release: ${{ steps.semVersie.outputs.release }}
       release-notes: ${{ steps.semVersie.outputs.release-notes }}
@@ -49,13 +48,10 @@ jobs:
     name: Create Release
     needs: semVersie
     runs-on: semversie-runner
-    permissions:
-      contents: write # to be able to push commits and create releases
     if: needs.semVersie.outputs.release == 'true'
     env:
       VERSION: ${{ needs.semVersie.outputs.version }}
       TAG: ${{ needs.semVersie.outputs.tag }}
-      RELEASE_NOTES: ${{ needs.semVersie.outputs['release-notes'] }}
       PRERELEASE: ${{ needs.semVersie.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -78,9 +74,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email 'github-actions[bot]@users.noreply.github.com'
-          git remote set-url origin https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git
+          git config user.name 'forgejo-actions'
+          git config user.email 'forgejo-actions@noreply.git.rphilipsen.nl'
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}.git"
           git switch -c "release-$VERSION"
           # temporarily unignore dist/ to commit built files
           git add --force dist/* package.json package-lock.json
@@ -95,12 +91,10 @@ jobs:
           git push origin "$TAG"
       - name: Create Release
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$TAG" \
-            --title "$TAG" \
-            --notes "$RELEASE_NOTES" \
-            $( [[ "$PRERELEASE" == 'true' ]] && echo '--prerelease' || echo '' )
+          TOKEN: ${{ github.token }}
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+          NOTES: ${{ needs.semVersie.outputs['release-notes'] }}
+        run: .forgejo/release.sh
       - name: clean up branch
         if: always()
         run: |
