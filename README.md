@@ -184,7 +184,11 @@ step.
 > be specified. The action uses the first non-empty value of: the `github-token`
 > input, the `token` input, the `FORGEJO_TOKEN` environment variable, and the
 > `GITHUB_TOKEN` environment variable. Without a token, the action uses local
-> git, writes `release-notes.md`, and sets no outputs.
+> git, writes `release-notes.md`, and sets no outputs. To force local git mode,
+> set both the `token` and `github-token` inputs to an empty string. Also make
+> sure that the job has no `FORGEJO_TOKEN` or `GITHUB_TOKEN` environment
+> variable. Setting only `github-token` to empty is not enough, because `token`
+> has a default.
 >
 > If the call that lists the tags fails, the action fails and sets no outputs. A
 > 401 or a 500 is an example of a failure. A repository without tags is not a

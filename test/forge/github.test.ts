@@ -1,4 +1,7 @@
+import * as core from '@actions/core';
 import { createGitHubForge } from '../../src/forge/github.js';
+
+vi.mock('@actions/core', () => ({ info: vi.fn() }));
 
 const mockContext: any = {
   repo: { owner: 'o', repo: 'r' },
@@ -127,6 +130,12 @@ describe('github adapter', () => {
     expect(
       rest.repos.listPullRequestsAssociatedWithCommit,
     ).toHaveBeenCalledTimes(3);
+    expect(core.info).toHaveBeenCalledWith(
+      'No PRs associated with commit abc yet (attempt 1/3), retrying in 0s…',
+    );
+    expect(core.info).toHaveBeenCalledWith(
+      'No PRs associated with commit abc yet (attempt 2/3), retrying in 0s…',
+    );
   });
 
   test('findMergeRequestForCommit returns undefined after all retries', async () => {
@@ -251,6 +260,7 @@ describe('github adapter', () => {
       per_page: 100,
     });
     expect(rest.issues.createLabel).toHaveBeenCalledTimes(1);
+    expect(core.info).toHaveBeenCalledWith('Creating label: minor');
     expect(rest.issues.createLabel).toHaveBeenCalledWith({
       owner: 'o',
       repo: 'r',

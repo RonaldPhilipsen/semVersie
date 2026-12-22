@@ -1,5 +1,6 @@
+import * as core from '@actions/core';
 import * as github from '@actions/github';
-import type { Commit } from '../git.js';
+import { commitFromMessage } from '../git.js';
 import type { Forge, LabelSpec, MergeRequest } from './forge.js';
 
 export type GitHubOptions = {
@@ -31,13 +32,6 @@ function toMergeRequest(raw: RawMergeRequest): MergeRequest {
     base: { sha: raw.base.sha, ref: raw.base.ref },
     head: { sha: raw.head.sha, ref: raw.head.ref },
   };
-}
-
-function toCommit(raw: { sha: string; commit?: { message?: string } }): Commit {
-  const msg = raw.commit?.message ?? '';
-  const title = msg ? msg.split('\n')[0] : '';
-  const body = msg ? msg.split('\n').slice(1).join('\n').trim() : undefined;
-  return { sha: raw.sha, title, body: body || undefined };
 }
 
 export function createGitHubForge(options: GitHubOptions): Forge {
@@ -83,6 +77,9 @@ export function createGitHubForge(options: GitHubOptions): Forge {
         }
         const delayMs = retryDelaysMs[attempt];
         if (delayMs === undefined) break;
+        core.info(
+          `No PRs associated with commit ${sha} yet (attempt ${attempt + 1}/${retryDelaysMs.length + 1}), retrying in ${delayMs / 1000}s…`,
+        );
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
       return undefined;
@@ -95,7 +92,7 @@ export function createGitHubForge(options: GitHubOptions): Forge {
         pull_number: number,
         per_page: PER_PAGE,
       });
-      return raw.map(toCommit);
+      return raw.map((c) => commitFromMessage(c.sha, c.commit?.message));
     },
 
     async listTagNames() {
@@ -139,6 +136,7 @@ export function createGitHubForge(options: GitHubOptions): Forge {
       const known = new Set(existing.map((l) => l.name));
       for (const label of labels) {
         if (known.has(label.name)) continue;
+        core.info(`Creating label: ${label.name}`);
         await octokit.rest.issues.createLabel({
           owner,
           repo,

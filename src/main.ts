@@ -431,7 +431,9 @@ export async function run() {
     });
 
     if (!token) {
-      core.warning('No GITHUB_TOKEN available running via local git.');
+      core.warning(
+        'No token found (inputs token and github-token, FORGEJO_TOKEN, GITHUB_TOKEN). Running via local git.',
+      );
       await run_local_git(release_notes_format_input);
       return;
     }

@@ -1,7 +1,10 @@
 import { mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import * as core from '@actions/core';
 import { createForgejoForge } from '../../src/forge/forgejo.js';
+
+vi.mock('@actions/core', () => ({ info: vi.fn() }));
 
 const pr = {
   number: 7,
@@ -204,6 +207,21 @@ describe('forgejo adapter', () => {
     );
   });
 
+  test('getFileContent returns undefined for a directory', async () => {
+    const { forge } = setup([{ body: [{ type: 'file', name: 'a.md' }] }]);
+    expect(await forge.getFileContent('docs')).toBeUndefined();
+  });
+
+  test('getFileContent returns undefined for a symlink', async () => {
+    const { forge } = setup([{ body: { type: 'symlink', content: null } }]);
+    expect(await forge.getFileContent('link')).toBeUndefined();
+  });
+
+  test('getFileContent returns an empty string for an empty file', async () => {
+    const { forge } = setup([{ body: { type: 'file', content: '' } }]);
+    expect(await forge.getFileContent('empty.md')).toBe('');
+  });
+
   test('getFileContent returns undefined on a 404', async () => {
     const { forge } = setup([{ status: 404, body: {} }]);
     expect(await forge.getFileContent('nope.md')).toBeUndefined();
@@ -219,6 +237,7 @@ describe('forgejo adapter', () => {
       { name: 'patch', color: 'aaaaaa', description: 'p' },
       { name: 'minor', color: '1d76db', description: 'd' },
     ]);
+    expect(core.info).toHaveBeenCalledWith('Creating label: minor');
     expect(calls).toHaveLength(3);
     expect(calls[0].url).toBe(`${BASE}/labels?page=1&limit=50`);
     expect(calls[1].url).toBe(`${BASE}/labels?page=2&limit=50`);

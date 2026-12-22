@@ -1,5 +1,6 @@
+import * as core from '@actions/core';
 import { readFileSync } from 'fs';
-import type { Commit } from '../git.js';
+import { commitFromMessage } from '../git.js';
 import type { Forge, LabelSpec, MergeRequest } from './forge.js';
 
 export type ForgejoOptions = {
@@ -31,13 +32,6 @@ function toMergeRequest(raw: RawMergeRequest): MergeRequest {
     base: { sha: raw.base.sha, ref: raw.base.ref },
     head: { sha: raw.head.sha, ref: raw.head.ref },
   };
-}
-
-function toCommit(raw: { sha: string; commit?: { message?: string } }): Commit {
-  const msg = raw.commit?.message ?? '';
-  const title = msg ? msg.split('\n')[0] : '';
-  const body = msg ? msg.split('\n').slice(1).join('\n').trim() : undefined;
-  return { sha: raw.sha, title, body: body || undefined };
 }
 
 export function createForgejoForge(options: ForgejoOptions): Forge {
@@ -128,7 +122,7 @@ export function createForgejoForge(options: ForgejoOptions): Forge {
         sha: string;
         commit?: { message?: string };
       }>(`/pulls/${number}/commits`, 'merge request commit list');
-      return raw.map(toCommit);
+      return raw.map((c) => commitFromMessage(c.sha, c.commit?.message));
     },
 
     async listTagNames() {
@@ -142,8 +136,16 @@ export function createForgejoForge(options: ForgejoOptions): Forge {
       const res = await request(`/contents/${encoded}${query}`);
       if (res.status === 404) return undefined;
       ensureOk(res, 'file download');
-      const data = (await res.json()) as { content?: string };
-      return Buffer.from(data.content ?? '', 'base64').toString('utf8');
+      const data = (await res.json()) as unknown;
+      if (
+        data &&
+        typeof data === 'object' &&
+        'content' in data &&
+        typeof data.content === 'string'
+      ) {
+        return Buffer.from(data.content, 'base64').toString('utf8');
+      }
+      return undefined;
     },
 
     async ensureLabels(labels: LabelSpec[]) {
@@ -154,6 +156,7 @@ export function createForgejoForge(options: ForgejoOptions): Forge {
       const known = new Set(existing.map((l) => l.name));
       for (const label of labels) {
         if (known.has(label.name)) continue;
+        core.info(`Creating label: ${label.name}`);
         const res = await request('/labels', {
           method: 'POST',
           body: {
