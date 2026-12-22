@@ -6,5 +6,7 @@ export default defineConfig({
   minify: true,
   sourcemap: true,
   publint: true,
-  deps: { alwaysBundle: ['@actions/core', '@actions/github'] },
+  // Bundle every runtime package. The action runs without node_modules.
+  // The patterns also match subpaths such as @actions/http-client/lib/auth.
+  deps: { alwaysBundle: [/^@actions\//, /^undici($|\/)/] },
 });
