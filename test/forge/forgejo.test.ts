@@ -6,6 +6,12 @@ import { createForgejoForge } from '../../src/forge/forgejo.js';
 
 vi.mock('@actions/core', () => ({ info: vi.fn() }));
 
+const undiciFetch = vi.hoisted(() => vi.fn());
+vi.mock('undici', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('undici')>()),
+  fetch: undiciFetch,
+}));
+
 const pr = {
   number: 7,
   title: 'feat: x',
@@ -31,7 +37,11 @@ const ENV = {
   FORGEJO_REPOSITORY: 'o/r',
 };
 
-type Queued = { status?: number; body?: unknown };
+type Queued = {
+  status?: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+};
 
 function setup(queue: Queued[], env: NodeJS.ProcessEnv = ENV) {
   const calls: { url: string; init?: RequestInit }[] = [];
@@ -42,6 +52,7 @@ function setup(queue: Queued[], env: NodeJS.ProcessEnv = ENV) {
       if (!next) throw new Error(`unexpected request ${String(url)}`);
       return new Response(JSON.stringify(next.body ?? null), {
         status: next.status ?? 200,
+        headers: next.headers,
       });
     },
   ) as unknown as typeof fetch;
@@ -275,15 +286,77 @@ describe('forgejo adapter', () => {
     ).toBeUndefined();
   });
 
-  test('paging stops with an error after 200 pages', async () => {
-    let count = 0;
+  test('listTagNames reads more than 200 pages', async () => {
+    let page = 0;
     const fetchFn = (async () => {
-      count++;
-      return new Response(JSON.stringify(tags(50)), { status: 200 });
+      page++;
+      const body = page <= 250 ? tags(50, (page - 1) * 50) : [];
+      return new Response(JSON.stringify(body), { status: 200 });
     }) as unknown as typeof fetch;
     const forge = createForgejoForge({ token: 'tok', env: ENV, fetchFn });
-    await expect(forge.listTagNames()).rejects.toThrow();
-    expect(count).toBe(200);
+    expect(await forge.listTagNames()).toHaveLength(250 * 50);
+    expect(page).toBe(251);
+  });
+
+  test('paging stops when the X-Total-Count header is reached', async () => {
+    const total = { 'X-Total-Count': '53' };
+    const { forge, calls } = setup([
+      { body: tags(50), headers: total },
+      { body: tags(3, 50), headers: total },
+    ]);
+    expect(await forge.listTagNames()).toHaveLength(53);
+    expect(calls).toHaveLength(2);
+  });
+
+  test('paging ignores an X-Total-Count header that is not a number', async () => {
+    const bad = { 'X-Total-Count': '' };
+    const { forge, calls } = setup([
+      { body: tags(50), headers: bad },
+      { body: [], headers: bad },
+    ]);
+    expect(await forge.listTagNames()).toHaveLength(50);
+    expect(calls).toHaveLength(2);
+  });
+
+  test('paging stops when a page repeats the previous page', async () => {
+    const fetchFn = vi.fn(
+      async () => new Response(JSON.stringify(tags(50)), { status: 200 }),
+    ) as unknown as typeof fetch;
+    const forge = createForgejoForge({ token: 'tok', env: ENV, fetchFn });
+    expect(await forge.listTagNames()).toHaveLength(50);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  describe('without an injected fetch', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    function useUndici() {
+      undiciFetch.mockImplementation(
+        async () => new Response('[]', { status: 200 }),
+      );
+      return createForgejoForge({ token: 'tok', env: ENV });
+    }
+
+    test('sends the requests through the proxy in HTTPS_PROXY', async () => {
+      vi.stubEnv('HTTPS_PROXY', 'http://proxy.test:3128');
+      vi.stubEnv('NO_PROXY', '');
+      await useUndici().listTagNames();
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+      const [url, init] = undiciFetch.mock.calls[0];
+      expect(url).toBe(`${BASE}/tags?page=1&limit=50`);
+      expect(init.dispatcher?.constructor.name).toBe('ProxyAgent');
+      expect(init.headers.Authorization).toBe('token tok');
+    });
+
+    test('does not use the proxy for a host in NO_PROXY', async () => {
+      vi.stubEnv('HTTPS_PROXY', 'http://proxy.test:3128');
+      vi.stubEnv('NO_PROXY', 'fj.test');
+      await useUndici().listTagNames();
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+      expect(undiciFetch.mock.calls[0][1].dispatcher).toBeUndefined();
+    });
   });
 
   test('listMergeRequestCommits maps sha, title, and body', async () => {

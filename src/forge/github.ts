@@ -63,27 +63,36 @@ export function createGitHubForge(options: GitHubOptions): Forge {
 
     async findMergeRequestForCommit(sha) {
       // GitHub's association index can lag after e.g. a squash merge, so an
-      // empty list is retried with a delay.
-      for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
-        const list =
-          await octokit.rest.repos.listPullRequestsAssociatedWithCommit({
-            owner,
-            repo,
-            commit_sha: sha,
-          });
-        if (Array.isArray(list.data) && list.data.length > 0) {
-          const pr = await octokit.rest.pulls.get({
-            owner,
-            repo,
-            pull_number: list.data[0].number,
-          });
-          return toMergeRequest(pr.data as RawMergeRequest);
-        }
+      // empty list is retried with a delay. The Octokit has no retry plugin.
+      // So an API error is retried too. The last error is thrown.
+      const attempts = retryDelaysMs.length + 1;
+      for (let attempt = 0; attempt < attempts; attempt++) {
         const delayMs = retryDelaysMs[attempt];
-        if (delayMs === undefined) break;
-        core.info(
-          `No PRs associated with commit ${sha} yet (attempt ${attempt + 1}/${retryDelaysMs.length + 1}), retrying in ${delayMs / 1000}s…`,
-        );
+        try {
+          const list =
+            await octokit.rest.repos.listPullRequestsAssociatedWithCommit({
+              owner,
+              repo,
+              commit_sha: sha,
+            });
+          if (Array.isArray(list.data) && list.data.length > 0) {
+            const pr = await octokit.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: list.data[0].number,
+            });
+            return toMergeRequest(pr.data as RawMergeRequest);
+          }
+          if (delayMs === undefined) break;
+          core.info(
+            `No PRs associated with commit ${sha} yet (attempt ${attempt + 1}/${attempts}), retrying in ${delayMs / 1000}s…`,
+          );
+        } catch (err) {
+          if (delayMs === undefined) throw err;
+          core.info(
+            `Looking up the PR for commit ${sha} failed (attempt ${attempt + 1}/${attempts}): ${String(err)}. Retrying in ${delayMs / 1000}s…`,
+          );
+        }
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
       return undefined;

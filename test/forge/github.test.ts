@@ -179,6 +179,46 @@ describe('github adapter', () => {
     );
   });
 
+  test('findMergeRequestForCommit retries after an API error', async () => {
+    rest.repos.listPullRequestsAssociatedWithCommit
+      .mockRejectedValueOnce(new Error('502 Bad Gateway'))
+      .mockResolvedValueOnce({ data: [{ number: 5 }] });
+    rest.pulls.get.mockResolvedValue({ data: rawPr });
+    expect(await forge([0, 0]).findMergeRequestForCommit('abc')).toEqual(
+      mapped,
+    );
+    expect(
+      rest.repos.listPullRequestsAssociatedWithCommit,
+    ).toHaveBeenCalledTimes(2);
+    expect(core.info).toHaveBeenCalledWith(
+      'Looking up the PR for commit abc failed (attempt 1/3): Error: 502 Bad Gateway. Retrying in 0s…',
+    );
+  });
+
+  test('findMergeRequestForCommit retries after a pulls.get error', async () => {
+    rest.repos.listPullRequestsAssociatedWithCommit.mockResolvedValue({
+      data: [{ number: 5 }],
+    });
+    rest.pulls.get
+      .mockRejectedValueOnce(new Error('rate limited'))
+      .mockResolvedValueOnce({ data: rawPr });
+    expect(await forge([0]).findMergeRequestForCommit('abc')).toEqual(mapped);
+    expect(rest.pulls.get).toHaveBeenCalledTimes(2);
+  });
+
+  test('findMergeRequestForCommit throws the last error after all retries', async () => {
+    rest.repos.listPullRequestsAssociatedWithCommit
+      .mockRejectedValueOnce(new Error('first'))
+      .mockRejectedValueOnce(new Error('second'))
+      .mockRejectedValueOnce(new Error('last'));
+    await expect(
+      forge([0, 0]).findMergeRequestForCommit('abc'),
+    ).rejects.toThrow('last');
+    expect(
+      rest.repos.listPullRequestsAssociatedWithCommit,
+    ).toHaveBeenCalledTimes(3);
+  });
+
   test('findMergeRequestForCommit throws when pulls.get fails', async () => {
     rest.repos.listPullRequestsAssociatedWithCommit.mockResolvedValue({
       data: [{ number: 5 }],

@@ -1,16 +1,31 @@
 import * as core from '@actions/core';
+import { HttpClient } from '@actions/http-client';
 import { readFileSync } from 'fs';
+import { fetch as undiciFetch } from 'undici';
 import { commitFromMessage } from '../git.js';
 import type { Forge, LabelSpec, MergeRequest } from './forge.js';
 
 export type ForgejoOptions = {
   token: string;
   env?: NodeJS.ProcessEnv; // default process.env
-  fetchFn?: typeof fetch; // default globalThis.fetch
+  fetchFn?: typeof fetch; // default: the fetch of undici, with the proxy
 };
 
 const PAGE_SIZE = 50;
-const MAX_PAGES = 200;
+// A guard against a server that never ends a list. It is far above the size
+// of a real repository, so a long list is not an error.
+const MAX_PAGES = 100_000;
+
+// The built-in fetch ignores HTTPS_PROXY and NO_PROXY. Use the fetch of undici
+// with the proxy dispatcher of @actions/http-client, as @actions/github does.
+function proxyFetch(apiUrl: string): typeof fetch {
+  const dispatcher = new HttpClient().getAgentDispatcher(apiUrl);
+  return ((url: string, init?: RequestInit) =>
+    undiciFetch(url, {
+      ...(init as Parameters<typeof undiciFetch>[1]),
+      dispatcher,
+    })) as unknown as typeof fetch;
+}
 
 type RawMergeRequest = {
   number: number;
@@ -38,7 +53,6 @@ function toMergeRequest(raw: RawMergeRequest): MergeRequest {
 
 export function createForgejoForge(options: ForgejoOptions): Forge {
   const env = options.env ?? process.env;
-  const fetchFn = options.fetchFn ?? globalThis.fetch;
   const rawApiUrl = env.FORGEJO_API_URL || env.GITHUB_API_URL;
   if (!rawApiUrl) {
     throw new Error(
@@ -52,6 +66,7 @@ export function createForgejoForge(options: ForgejoOptions): Forge {
     );
   }
   const apiUrl = rawApiUrl.replace(/\/+$/, '');
+  const fetchFn = options.fetchFn ?? proxyFetch(apiUrl);
   const repoUrl = `${apiUrl}/repos/${repository}`;
   // The method and path of each response, for error messages (never the host).
   const requests = new WeakMap<Response, string>();
@@ -83,12 +98,6 @@ export function createForgejoForge(options: ForgejoOptions): Forge {
     }
   }
 
-  async function getJson<T>(path: string, what: string): Promise<T> {
-    const res = await request(path);
-    ensureOk(res, what);
-    return (await res.json()) as T;
-  }
-
   function readEvent():
     | { repository?: { default_branch?: string }; pull_request?: unknown }
     | undefined {
@@ -101,16 +110,25 @@ export function createForgejoForge(options: ForgejoOptions): Forge {
     }
   }
 
+  // Read pages until a page is empty or repeats the previous page, or until
+  // the count in X-Total-Count is reached. The server can lower the page size,
+  // so a short page does not mean the last page.
   async function getAllPages<T>(path: string, what: string): Promise<T[]> {
     const sep = path.includes('?') ? '&' : '?';
     const all: T[] = [];
+    let previous: string | undefined;
     for (let page = 1; page <= MAX_PAGES; page++) {
-      const items = await getJson<T[]>(
-        `${path}${sep}page=${page}&limit=${PAGE_SIZE}`,
-        what,
-      );
-      if (items.length === 0) return all;
+      const res = await request(`${path}${sep}page=${page}&limit=${PAGE_SIZE}`);
+      ensureOk(res, what);
+      const text = await res.text();
+      const items = JSON.parse(text) as T[];
+      if (items.length === 0 || text === previous) return all;
+      previous = text;
       all.push(...items);
+      const total = res.headers.get('X-Total-Count');
+      if (total && /^\d+$/.test(total) && all.length >= Number(total)) {
+        return all;
+      }
     }
     throw new Error(`Forgejo ${what} did not end after ${MAX_PAGES} pages`);
   }

@@ -122,8 +122,8 @@ describe('getImpactFromMergeRequest - concise scenarios', () => {
 
       vi.resetModules();
 
-      // The forge path ignores tags that do not parse (pickLatestReleaseTag),
-      // so an unparsable latest tag can only come from local git mode.
+      // This test covers local git mode. The forge path has its own tests
+      // for tags that do not parse.
       vi.doMock('../src/forge/select.js', () => ({
         resolveToken: () => undefined,
         createForge: vi.fn(),
@@ -472,6 +472,105 @@ describe('getImpactFromMergeRequest - concise scenarios', () => {
       expect(coreMock.setFailed).not.toHaveBeenCalled();
       expect(coreMock.setOutput).toHaveBeenCalledWith('tag', 'v0.1.0');
       expect(coreMock.setOutput).toHaveBeenCalledWith('release', true);
+    });
+
+    test('run_forge fails with no outputs when no tag parses as a release', async () => {
+      const coreMock = makeCore();
+      vi.resetModules();
+      mockForgeModules(
+        fakeForge({
+          listTagNames: async () => ['v1.5', 'v1.4', 'release-2.1.0'],
+          getMergeRequestFromEvent: () =>
+            mergeRequest({ title: 'fix: y', merged: true }),
+        }),
+      );
+      vi.doMock('@actions/core', () => coreMock);
+      const mod = await import('../src/main.js');
+      await mod.run();
+
+      expect(coreMock.setFailed).toHaveBeenCalledTimes(1);
+      const message = coreMock.setFailed.mock.calls[0][0] as string;
+      expect(message).toContain('v1.5');
+      expect(message).toContain('release-2.1.0');
+      expect(coreMock.setOutput).not.toHaveBeenCalled();
+    });
+
+    test('run_forge starts from v0.0.0 when no tag looks like a version', async () => {
+      const coreMock = makeCore();
+      vi.resetModules();
+      mockForgeModules(
+        fakeForge({
+          listTagNames: async () => ['nightly', 'latest'],
+          getMergeRequestFromEvent: () =>
+            mergeRequest({ title: 'fix: y', merged: true }),
+        }),
+      );
+      vi.doMock('@actions/core', () => coreMock);
+      const mod = await import('../src/main.js');
+      await mod.run();
+
+      expect(coreMock.setFailed).not.toHaveBeenCalled();
+      expect(coreMock.setOutput).toHaveBeenCalledWith('tag', 'v0.0.1');
+    });
+
+    test('run_forge names only the tags that look like a version', async () => {
+      const coreMock = makeCore();
+      vi.resetModules();
+      mockForgeModules(
+        fakeForge({
+          listTagNames: async () => ['nightly', 'v1.4'],
+          getMergeRequestFromEvent: () =>
+            mergeRequest({ title: 'fix: y', merged: true }),
+        }),
+      );
+      vi.doMock('@actions/core', () => coreMock);
+      const mod = await import('../src/main.js');
+      await mod.run();
+
+      const message = coreMock.setFailed.mock.calls[0][0] as string;
+      expect(message).toContain('v1.4');
+      expect(message).not.toContain('nightly');
+      expect(coreMock.setOutput).not.toHaveBeenCalled();
+    });
+
+    test('run_forge names at most five tags when no tag parses', async () => {
+      const coreMock = makeCore();
+      vi.resetModules();
+      const names = ['1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '1.7'];
+      mockForgeModules(
+        fakeForge({
+          listTagNames: async () => names,
+          getMergeRequestFromEvent: () =>
+            mergeRequest({ title: 'fix: y', merged: true }),
+        }),
+      );
+      vi.doMock('@actions/core', () => coreMock);
+      const mod = await import('../src/main.js');
+      await mod.run();
+
+      const message = coreMock.setFailed.mock.calls[0][0] as string;
+      expect(message).toContain('1.5');
+      expect(message).not.toContain('1.6');
+      expect(message).toContain('2 more');
+      expect(coreMock.setOutput).not.toHaveBeenCalled();
+    });
+
+    test('run_forge starts from v0.0.0 when every tag is a prerelease', async () => {
+      const coreMock = makeCore();
+      vi.resetModules();
+      mockForgeModules(
+        fakeForge({
+          listTagNames: async () => ['v0.1.0-rc0', 'v0.1.0-rc1'],
+          getMergeRequestFromEvent: () =>
+            mergeRequest({ title: 'feat: x', merged: true }),
+        }),
+      );
+      vi.doMock('@actions/core', () => coreMock);
+      const mod = await import('../src/main.js');
+      await mod.run();
+
+      expect(coreMock.setFailed).not.toHaveBeenCalled();
+      expect(coreMock.setOutput).toHaveBeenCalledWith('tag', 'v0.1.0');
     });
 
     test('run_forge picks the latest release tag from an unordered list', async () => {
