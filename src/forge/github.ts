@@ -1,0 +1,159 @@
+import * as github from '@actions/github';
+import type { Commit } from '../git.js';
+import type { Forge, LabelSpec, MergeRequest } from './forge.js';
+
+export type GitHubOptions = {
+  token: string;
+  retryDelaysMs?: number[]; // default [5_000, 10_000, 20_000]
+};
+
+const PER_PAGE = 100;
+
+type RawMergeRequest = {
+  number: number;
+  title: string;
+  merged?: boolean;
+  labels?: ({ name?: string } | string)[];
+  base: { sha: string; ref: string };
+  head: { sha: string; ref: string };
+};
+
+function toMergeRequest(raw: RawMergeRequest): MergeRequest {
+  return {
+    number: raw.number,
+    title: raw.title,
+    merged: Boolean(raw.merged),
+    labels: (raw.labels ?? []).map((l) =>
+      typeof l === 'string' ? l : (l.name ?? ''),
+    ),
+    base: { sha: raw.base.sha, ref: raw.base.ref },
+    head: { sha: raw.head.sha, ref: raw.head.ref },
+  };
+}
+
+function toCommit(raw: { sha: string; commit?: { message?: string } }): Commit {
+  const msg = raw.commit?.message ?? '';
+  const title = msg ? msg.split('\n')[0] : '';
+  const body = msg ? msg.split('\n').slice(1).join('\n').trim() : undefined;
+  return { sha: raw.sha, title, body: body || undefined };
+}
+
+export function createGitHubForge(options: GitHubOptions): Forge {
+  const retryDelaysMs = options.retryDelaysMs ?? [5_000, 10_000, 20_000];
+  const octokit = github.getOctokit(options.token);
+  const { owner, repo } = github.context.repo;
+
+  return {
+    name: 'GitHub',
+
+    getMergeRequestFromEvent() {
+      try {
+        const payload = github.context.payload as
+          | {
+              event?: { pull_request?: RawMergeRequest };
+              pull_request?: RawMergeRequest;
+            }
+          | undefined;
+        const raw = payload?.event?.pull_request ?? payload?.pull_request;
+        return raw ? toMergeRequest(raw) : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+
+    async findMergeRequestForCommit(sha) {
+      // GitHub's association index can lag after e.g. a squash merge, so an
+      // empty list is retried with a delay.
+      for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+        const list =
+          await octokit.rest.repos.listPullRequestsAssociatedWithCommit({
+            owner,
+            repo,
+            commit_sha: sha,
+          });
+        if (Array.isArray(list.data) && list.data.length > 0) {
+          const pr = await octokit.rest.pulls.get({
+            owner,
+            repo,
+            pull_number: list.data[0].number,
+          });
+          return toMergeRequest(pr.data as RawMergeRequest);
+        }
+        const delayMs = retryDelaysMs[attempt];
+        if (delayMs === undefined) break;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+      return undefined;
+    },
+
+    async listMergeRequestCommits(number) {
+      const raw = await octokit.paginate(octokit.rest.pulls.listCommits, {
+        owner,
+        repo,
+        pull_number: number,
+        per_page: PER_PAGE,
+      });
+      return raw.map(toCommit);
+    },
+
+    async listTagNames() {
+      const raw = await octokit.paginate(octokit.rest.repos.listTags, {
+        owner,
+        repo,
+        per_page: PER_PAGE,
+      });
+      return raw.map((t) => t.name);
+    },
+
+    async getFileContent(path, ref) {
+      try {
+        const res = await octokit.rest.repos.getContent({
+          owner,
+          repo,
+          path,
+          ...(ref ? { ref } : {}),
+        });
+        const data = res.data as unknown;
+        if (
+          data &&
+          typeof data === 'object' &&
+          'content' in data &&
+          typeof data.content === 'string'
+        ) {
+          return Buffer.from(data.content, 'base64').toString('utf8');
+        }
+        return undefined;
+      } catch (err) {
+        if ((err as { status?: number })?.status === 404) return undefined;
+        throw err;
+      }
+    },
+
+    async ensureLabels(labels: LabelSpec[]) {
+      const existing = await octokit.paginate(
+        octokit.rest.issues.listLabelsForRepo,
+        { owner, repo, per_page: PER_PAGE },
+      );
+      const known = new Set(existing.map((l) => l.name));
+      for (const label of labels) {
+        if (known.has(label.name)) continue;
+        await octokit.rest.issues.createLabel({
+          owner,
+          repo,
+          name: label.name,
+          color: label.color,
+          description: label.description,
+        });
+      }
+    },
+
+    async addLabel(number, label) {
+      await octokit.rest.issues.addLabels({
+        owner,
+        repo,
+        issue_number: number,
+        labels: [label],
+      });
+    },
+  };
+}
