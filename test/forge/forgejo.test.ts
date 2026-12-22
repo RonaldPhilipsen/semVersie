@@ -1,0 +1,246 @@
+import { mkdtempSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { createForgejoForge } from '../../src/forge/forgejo.js';
+
+const pr = {
+  number: 7,
+  title: 'feat: x',
+  merged: true,
+  labels: [{ name: 'release-candidate' }],
+  base: { sha: 'b1', ref: 'main' },
+  head: { sha: 'h1', ref: 'feature' },
+};
+const mapped = {
+  number: 7,
+  title: 'feat: x',
+  merged: true,
+  labels: ['release-candidate'],
+  base: { sha: 'b1', ref: 'main' },
+  head: { sha: 'h1', ref: 'feature' },
+};
+
+const BASE = 'https://fj.test/api/v1/repos/o/r';
+const ENV = {
+  FORGEJO_API_URL: 'https://fj.test/api/v1',
+  FORGEJO_REPOSITORY: 'o/r',
+};
+
+type Queued = { status?: number; body?: unknown };
+
+function setup(queue: Queued[], env: NodeJS.ProcessEnv = ENV) {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const fetchFn = vi.fn(
+    async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      const next = queue.shift();
+      if (!next) throw new Error(`unexpected request ${String(url)}`);
+      return new Response(JSON.stringify(next.body ?? null), {
+        status: next.status ?? 200,
+      });
+    },
+  ) as unknown as typeof fetch;
+  const forge = createForgejoForge({ token: 'tok', env, fetchFn });
+  return { forge, calls, fetchFn };
+}
+
+const tags = (n: number, offset = 0) =>
+  Array.from({ length: n }, (_, i) => ({ name: `v${offset + i}` }));
+
+describe('forgejo adapter', () => {
+  test('has the name Forgejo', () => {
+    expect(setup([]).forge.name).toBe('Forgejo');
+  });
+
+  test('sends the token header', async () => {
+    const { forge, calls } = setup([{ body: [] }]);
+    await forge.listTagNames();
+    const headers = calls[0].init?.headers as Record<string, string>;
+    expect(headers.Authorization).toBe('token tok');
+  });
+
+  test('falls back to the GITHUB_* variables', async () => {
+    const { forge, calls } = setup([{ body: [] }], {
+      GITHUB_API_URL: 'https://fj.test/api/v1',
+      GITHUB_REPOSITORY: 'o/r',
+    });
+    await forge.listTagNames();
+    expect(calls[0].url).toBe(`${BASE}/tags?page=1&limit=50`);
+  });
+
+  test('removes a slash at the end of the API URL', async () => {
+    const { forge, calls } = setup([{ body: [] }], {
+      ...ENV,
+      FORGEJO_API_URL: 'https://fj.test/api/v1/',
+    });
+    await forge.listTagNames();
+    expect(calls[0].url.startsWith(`${BASE}/`)).toBe(true);
+  });
+
+  test('findMergeRequestForCommit returns the merged merge request', async () => {
+    const { forge, calls } = setup([{ body: pr }]);
+    const result = await forge.findMergeRequestForCommit('abc');
+    expect(result).toEqual(mapped);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(`${BASE}/commits/abc/pull`);
+  });
+
+  test('findMergeRequestForCommit searches open merge requests after a 404', async () => {
+    const { forge, calls } = setup([
+      { status: 404, body: {} },
+      {
+        body: [
+          { ...pr, merged: false, head: { sha: 'other', ref: 'x' } },
+          { ...pr, merged: false },
+        ],
+      },
+      { body: [] },
+    ]);
+    const result = await forge.findMergeRequestForCommit('h1');
+    expect(result).toEqual({ ...mapped, merged: false });
+    expect(calls.map((c) => c.url)).toEqual([
+      `${BASE}/commits/h1/pull`,
+      `${BASE}/pulls?state=open&page=1&limit=50`,
+      `${BASE}/pulls?state=open&page=2&limit=50`,
+    ]);
+  });
+
+  test('findMergeRequestForCommit returns undefined when nothing matches', async () => {
+    const { forge } = setup([{ status: 404, body: {} }, { body: [] }]);
+    expect(await forge.findMergeRequestForCommit('zzz')).toBeUndefined();
+  });
+
+  test('findMergeRequestForCommit throws on a 500', async () => {
+    const { forge } = setup([{ status: 500, body: {} }]);
+    await expect(forge.findMergeRequestForCommit('abc')).rejects.toThrow(/500/);
+  });
+
+  test('listTagNames reads pages until an empty page', async () => {
+    const { forge, calls } = setup([
+      { body: tags(50) },
+      { body: tags(3, 50) },
+      { body: [] },
+    ]);
+    const names = await forge.listTagNames();
+    expect(names).toHaveLength(53);
+    expect(calls.map((c) => c.url)).toEqual([
+      `${BASE}/tags?page=1&limit=50`,
+      `${BASE}/tags?page=2&limit=50`,
+      `${BASE}/tags?page=3&limit=50`,
+    ]);
+  });
+
+  test('listTagNames returns an empty list for a repository without tags', async () => {
+    const { forge, calls } = setup([{ body: [] }]);
+    expect(await forge.listTagNames()).toEqual([]);
+    expect(calls).toHaveLength(1);
+  });
+
+  test('listTagNames throws on a 401', async () => {
+    const { forge } = setup([{ status: 401, body: {} }]);
+    await expect(forge.listTagNames()).rejects.toThrow(/401/);
+  });
+
+  test('paging stops with an error after 200 pages', async () => {
+    let count = 0;
+    const fetchFn = (async () => {
+      count++;
+      return new Response(JSON.stringify(tags(50)), { status: 200 });
+    }) as unknown as typeof fetch;
+    const forge = createForgejoForge({ token: 'tok', env: ENV, fetchFn });
+    await expect(forge.listTagNames()).rejects.toThrow();
+    expect(count).toBe(200);
+  });
+
+  test('listMergeRequestCommits maps sha, title, and body', async () => {
+    const { forge, calls } = setup([
+      { body: [{ sha: 's1', commit: { message: 'fix: a\n\nbody text' } }] },
+      { body: [] },
+    ]);
+    const commits = await forge.listMergeRequestCommits(7);
+    expect(commits).toEqual([
+      { sha: 's1', title: 'fix: a', body: 'body text' },
+    ]);
+    expect(calls[0].url).toBe(`${BASE}/pulls/7/commits?page=1&limit=50`);
+  });
+
+  test('getFileContent decodes base64 and encodes the path', async () => {
+    const { forge, calls } = setup([
+      {
+        body: {
+          type: 'file',
+          content: Buffer.from('hello').toString('base64'),
+        },
+      },
+    ]);
+    const content = await forge.getFileContent('docs/my file#1.md', 'main');
+    expect(content).toBe('hello');
+    expect(calls[0].url).toBe(
+      `${BASE}/contents/docs/my%20file%231.md?ref=main`,
+    );
+  });
+
+  test('getFileContent returns undefined on a 404', async () => {
+    const { forge } = setup([{ status: 404, body: {} }]);
+    expect(await forge.getFileContent('nope.md')).toBeUndefined();
+  });
+
+  test('ensureLabels creates only the missing labels, with a # color', async () => {
+    const { forge, calls } = setup([
+      { body: [{ name: 'patch' }] },
+      { body: [] },
+      { status: 201, body: {} },
+    ]);
+    await forge.ensureLabels([
+      { name: 'patch', color: 'aaaaaa', description: 'p' },
+      { name: 'minor', color: '1d76db', description: 'd' },
+    ]);
+    expect(calls).toHaveLength(3);
+    expect(calls[0].url).toBe(`${BASE}/labels?page=1&limit=50`);
+    expect(calls[1].url).toBe(`${BASE}/labels?page=2&limit=50`);
+    expect(calls[2].url).toBe(`${BASE}/labels`);
+    expect(calls[2].init?.method).toBe('POST');
+    expect(JSON.parse(calls[2].init?.body as string)).toEqual({
+      name: 'minor',
+      color: '#1d76db',
+      description: 'd',
+    });
+  });
+
+  test('addLabel posts the label name', async () => {
+    const { forge, calls } = setup([{ body: [] }]);
+    await forge.addLabel(7, 'minor');
+    expect(calls[0].url).toBe(`${BASE}/issues/7/labels`);
+    expect(calls[0].init?.method).toBe('POST');
+    expect(JSON.parse(calls[0].init?.body as string)).toEqual({
+      labels: ['minor'],
+    });
+  });
+
+  test('getMergeRequestFromEvent reads pull_request from the event file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgejo-'));
+    const file = join(dir, 'event.json');
+    writeFileSync(file, JSON.stringify({ pull_request: pr }));
+    const { forge } = setup([], { ...ENV, FORGEJO_EVENT_PATH: file });
+    expect(forge.getMergeRequestFromEvent()).toEqual(mapped);
+  });
+
+  test('getMergeRequestFromEvent returns undefined for a bad event file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgejo-'));
+    const bad = join(dir, 'bad.json');
+    writeFileSync(bad, 'not json');
+    expect(setup([]).forge.getMergeRequestFromEvent()).toBeUndefined();
+    expect(
+      setup([], {
+        ...ENV,
+        FORGEJO_EVENT_PATH: join(dir, 'missing.json'),
+      }).forge.getMergeRequestFromEvent(),
+    ).toBeUndefined();
+    expect(
+      setup([], {
+        ...ENV,
+        FORGEJO_EVENT_PATH: bad,
+      }).forge.getMergeRequestFromEvent(),
+    ).toBeUndefined();
+  });
+});
