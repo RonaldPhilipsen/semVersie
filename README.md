@@ -5,14 +5,14 @@
 `[vɛrzi]` Is the dutch word for version,
 
 This project calculates semantic-version bumps (major/minor/patch) from
-conventional-commit style pull requests and can be used in a GitHub Actions
-workflow to automatically determine the next release version.
+conventional-commit style pull requests and can be used in a GitHub Actions or
+Forgejo Actions workflow to automatically determine the next release version.
 
 We explicitly try to keep things simple by having the user deal with the
 intricacies of the actual release process, this keeps the action relatively lean
 and understandable without limiting the useability to a few languages.
 
-## Usage (GitHub Actions)
+## Usage (GitHub Actions and Forgejo Actions)
 
 The action supports two trigger approaches: `on: pull_request` and `on: push`.
 Use whichever fits your workflow.
@@ -140,19 +140,59 @@ jobs:
             --notes "${{ needs.version.outputs.release-notes }}"
 ```
 
+### Forgejo Actions
+
+The action also runs on Forgejo Actions. The minimum Forgejo Runner version is
+v7.0.0. Older runners do not set `FORGEJO_ACTIONS`, so the action cannot detect
+Forgejo on them. On a runner that sets `FORGEJO_ACTIONS=true`, the action talks
+to the Forgejo API. On any other runner, it talks to the GitHub API. The action
+writes the selected forge to the log.
+
+The triggers, the outputs, the PR labels (`add-pr-label`), and the release
+candidates (the `release-candidate` label) work the same as on GitHub. Forgejo
+needs the full URL of the action in `uses:`:
+
+```yaml
+- uses: actions/checkout@v4
+- name: Calculate version
+  id: semVersie
+  uses: https://github.com/RonaldPhilipsen/semVersie@vX.Y.Z
+```
+
+You can use one of two sources for the action:
+
+- `https://github.com/RonaldPhilipsen/semVersie@vX.Y.Z` is the GitHub mirror.
+- `https://git.rphilipsen.nl/ronald245/semVersie@vX.Y.Z` is the Forgejo host.
+
+Both sources have the same tags.
+
+As on GitHub, semVersie does not create the release. You do that in a later
+step.
+
 ### Inputs
 
 | Input                  | Description                                                                                      | Required | Default                                                                                                            |
 | ---------------------- | ------------------------------------------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------ |
-| `github-token`         | GitHub token for API access                                                                      | No       | `${{ github.token }}`                                                                                              |
-| `build-metadata`       | Build metadata to include in the semver                                                          | No       | ``                                                                                                                 |
+| `token`                | Token for API access to the forge (GitHub or Forgejo)                                            | No       | `${{ github.token }}`                                                                                              |
+| `github-token`         | Deprecated, use `token`. If set, it wins over `token`.                                           | No       | (empty)                                                                                                            |
+| `build-metadata`       | Build metadata to include in the semver                                                          | No       | (empty)                                                                                                            |
 | `release-notes-format` | Format to fill in for the release notes generation                                               | No       | `<INSERT_RELEASE_NOTES_HERE>` key will be replaced with release notes, [example](docs/resources/release-format.md) |
 | `add-pr-label`         | Whether to add a label to the PR indicating the version impact                                   | No       | `false`                                                                                                            |
 | `label-prefix`         | Whether to add the "semVersie:" prefix to PR labels (e.g., "semVersie:minor" instead of "minor") | No       | `true`                                                                                                             |
 
-> **Note:** The `github-token` input has a default value and typically doesn't
-> need to be specified. If not provided, the action will fall back to local git
-> operations without GitHub API access.
+> **Note:** The `token` input has a default value and typically does not need to
+> be specified. The action uses the first non-empty value of: the `github-token`
+> input, the `token` input, the `FORGEJO_TOKEN` environment variable, and the
+> `GITHUB_TOKEN` environment variable. Without a token, the action uses local
+> git, writes `release-notes.md`, and sets no outputs. To force local git mode,
+> set both the `token` and `github-token` inputs to an empty string. Also make
+> sure that the job has no `FORGEJO_TOKEN` or `GITHUB_TOKEN` environment
+> variable. Setting only `github-token` to empty is not enough, because `token`
+> has a default.
+>
+> If the call that lists the tags fails, the action fails and sets no outputs. A
+> 401 or a 500 is an example of a failure. A repository without tags is not a
+> failure. The action starts from v0.0.0.
 
 ### outputs
 

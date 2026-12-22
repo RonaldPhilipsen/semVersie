@@ -1,8 +1,19 @@
 import * as core from '@actions/core';
-import * as gh from './github.js';
 import * as git from './git.js';
-import type { PullRequest } from './github.js';
 import type { Commit } from './git.js';
+import type { Forge, MergeRequest } from './forge/forge.js';
+import { createForge, resolveToken } from './forge/select.js';
+import {
+  applyImpactLabel,
+  getMergeRequestCommits,
+  loadFile,
+  resolveMergeRequest,
+} from './forge/shared.js';
+import {
+  filterRCTagsByBaseline,
+  isPrereleaseTag,
+  pickLatestReleaseTag,
+} from './utils.js';
 import { SemanticVersion, Impact } from './semver.js';
 import {
   getConventionalImpact,
@@ -21,8 +32,8 @@ export type ImpactResult = {
 
 const RELEASE_NOTES_PLACEHOLDER = '<INSERT_RELEASE_NOTES_HERE>';
 
-export async function getImpactFromGithub(
-  pr: PullRequest,
+export async function getImpactFromMergeRequest(
+  pr: MergeRequest,
   commits: Commit[],
 ): Promise<ImpactResult> {
   const pr_impact = getConventionalImpact(pr);
@@ -175,12 +186,12 @@ export async function write_job_summary(
 }
 
 function get_last_release_version(
-  tag: { name: string } | undefined,
+  tagName: string | undefined,
 ): SemanticVersion {
   let last_release_version = new SemanticVersion(0, 0, 0);
-  if (tag !== undefined) {
+  if (tagName !== undefined) {
     core.info('Previous release found.');
-    const releaseName = tag.name ?? '';
+    const releaseName = tagName;
     const parsedVersion = SemanticVersion.parse(releaseName);
     if (parsedVersion !== undefined) {
       last_release_version = parsedVersion;
@@ -211,7 +222,7 @@ export async function run_local_git(release_notes_format_file: string) {
     );
   }
   const tag = await git.getLatestTag();
-  const last_release_version = get_last_release_version(tag);
+  const last_release_version = get_last_release_version(tag?.name);
   const commits = await git.getCommits(tag ? tag.name : '', 'HEAD');
   core.info('Resolving pull request title...');
   const impacts = commits.map((commit) => getConventionalImpact(commit));
@@ -263,17 +274,47 @@ export async function run_local_git(release_notes_format_file: string) {
   await writeFile(filePath, release_notes, 'utf8');
 }
 
-export async function run_github(
-  token: string,
+const MAX_TAGS_SHOWN = 5;
+
+/** True when the tag holds a version number, such as 1.4 in v1.4. */
+function looksLikeVersion(name: string): boolean {
+  return /\d+\.\d+/.test(name);
+}
+
+/** Name the first few tags, and say how many more there are. */
+function describeTags(names: string[]): string {
+  const shown = names.slice(0, MAX_TAGS_SHOWN).join(', ');
+  const rest = names.length - MAX_TAGS_SHOWN;
+  const more = rest > 0 ? ` and ${rest} more` : '';
+  return `No tag is a release version. Found: ${shown}${more}.`;
+}
+
+export async function run_forge(
+  forge: Forge,
   release_notes_format_file: string,
-) {
-  core.info('Running semVersie using GitHub API...');
+): Promise<void> {
+  // The tag list is the one forge call that fails the run. Call it first,
+  // before any output is set, and do not catch its error.
+  const tagNames = await forge.listTagNames();
+  const tagName = pickLatestReleaseTag(tagNames);
+  if (tagName === undefined) {
+    // No tag is a release. A tag such as "nightly" is not a version, so the
+    // repository has no release yet and the count starts from v0.0.0. A tag
+    // such as "v1.4" or "release-2.1.0" looks like a version that this action
+    // cannot read. Stop there. Do not start again from v0.0.0.
+    const unreadable = tagNames.filter(
+      (name) => !isPrereleaseTag(name) && looksLikeVersion(name),
+    );
+    if (unreadable.length > 0) {
+      core.setFailed(
+        `Failed to parse version from previous release tag. ${describeTags(unreadable)}`,
+      );
+      return;
+    }
+  }
 
   let release_notes_format = RELEASE_NOTES_PLACEHOLDER; // Default format
-  const formatContent = await gh.getFileContent(
-    token,
-    release_notes_format_file,
-  );
+  const formatContent = await loadFile(forge, release_notes_format_file);
   if (formatContent !== undefined) {
     release_notes_format = formatContent;
     core.info(
@@ -285,27 +326,26 @@ export async function run_github(
     );
   }
 
-  const tag = await gh.getLatestTag(token);
-  const last_release_version = get_last_release_version(tag);
+  const last_release_version = get_last_release_version(tagName);
   core.info('Resolving pull request title...');
-  const pr = await gh.getPrFromContextOrLatestCommit(token);
+  const pr = await resolveMergeRequest(forge);
   let commits: Commit[];
   let impactRes: ImpactResult;
   if (!pr) {
     core.info(
       'No PR found; falling back to commits since last tag (direct push).',
     );
-    if (!tag) {
+    if (!tagName) {
       core.info('No previous tag found; using all commits.');
       commits = await git.getCommits('HEAD~100', 'HEAD');
     } else {
-      commits = await gh.getCommitsSinceLastTag(tag.name);
+      commits = await git.getCommits(tagName, 'HEAD');
     }
     impactRes = await getImpactFromCommits(commits);
   } else {
     core.info(`Found PR #${pr.number} title: ${pr.title}`);
-    commits = await gh.getPrCommits(token);
-    impactRes = await getImpactFromGithub(pr, commits);
+    commits = await getMergeRequestCommits(forge, pr);
+    impactRes = await getImpactFromMergeRequest(pr, commits);
   }
   if (
     !impactRes ||
@@ -318,10 +358,9 @@ export async function run_github(
   const impact = impactRes.finalImpact.impact;
   let is_prerelease = false;
   if (pr) {
-    is_prerelease =
-      pr.labels?.some(
-        (label) => label.name.toLowerCase() === 'release-candidate',
-      ) ?? false;
+    is_prerelease = pr.labels.some(
+      (l) => l.toLowerCase() === 'release-candidate',
+    );
     if (pr.merged) {
       core.info('PR is merged; skipping release-candidate handling.');
       is_prerelease = false;
@@ -332,16 +371,16 @@ export async function run_github(
   let prerelease = undefined;
   if (is_prerelease) {
     core.info('PR is marked as a release candidate.');
-    const githubResults = await gh.getReleaseCandidates(
-      token,
+    const forgeResults = filterRCTagsByBaseline(
+      tagNames.map((name) => ({ name })),
       bumped_base_version,
     );
 
-    const previous_release_candidates = githubResults
+    const previous_release_candidates = forgeResults
       .map((result) => SemanticVersion.parse(result.name))
       .filter((version): version is SemanticVersion => version !== undefined);
     core.info(
-      `Found ${previous_release_candidates.length} release-candidate entry(s) from GitHub API since latest release`,
+      `Found ${previous_release_candidates.length} release-candidate entry(s) from ${forge.name} since latest release`,
     );
     const rcNames = previous_release_candidates.map((version) =>
       version.toString(),
@@ -372,12 +411,9 @@ export async function run_github(
     const useLabelPrefix = core.getBooleanInput('label-prefix');
     const labelPrefix = useLabelPrefix ? 'semVersie:' : '';
 
-    // Ensure impact labels exist on the repository
-    await gh.ensureImpactLabels(token, labelPrefix);
-
-    // Add the appropriate label to the PR
+    // Ensure the impact labels exist and add the appropriate one to the PR
     const impactName = Impact[impact].toLowerCase();
-    await gh.addImpactLabelToPr(token, pr.number, impactName, labelPrefix);
+    await applyImpactLabel(forge, pr.number, impactName, labelPrefix);
   }
 
   const generated_release_notes = generateReleaseNotes(commits);
@@ -421,11 +457,7 @@ export async function run_github(
 
 export async function run() {
   try {
-    const token =
-      core.getInput('github-token', {
-        required: false,
-        trimWhitespace: true,
-      }) || process.env.GITHUB_TOKEN;
+    const token = resolveToken();
 
     const release_notes_format_input = core.getInput('release-notes-format', {
       required: false,
@@ -433,12 +465,16 @@ export async function run() {
     });
 
     if (!token) {
-      core.warning('No GITHUB_TOKEN available running via local git.');
+      core.warning(
+        'No token found (inputs token and github-token, FORGEJO_TOKEN, GITHUB_TOKEN). Running via local git.',
+      );
       await run_local_git(release_notes_format_input);
       return;
     }
 
-    await run_github(token, release_notes_format_input);
+    const forge = createForge(token);
+    core.info(`Running semVersie on ${forge.name}...`);
+    await run_forge(forge, release_notes_format_input);
   } catch (err) {
     core.setFailed(String(err));
   }

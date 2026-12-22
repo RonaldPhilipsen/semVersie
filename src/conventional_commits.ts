@@ -1,7 +1,7 @@
 import * as core from '@actions/core';
 import { Impact } from './semver.js';
 import type { Commit } from './git.js';
-import type { PullRequest } from './github.js';
+import type { MergeRequest } from './forge/forge.js';
 /**
  * Maps conventional commit types to the corresponding BumpType used by the versioning logic.
  *
@@ -49,7 +49,7 @@ export class ParsedCommitInfo {
 }
 
 export function getConventionalImpact(
-  object: PullRequest | Commit,
+  object: MergeRequest | Commit,
 ): ParsedCommitInfo | undefined {
   const impact = ParseConventionalTitle(object.title);
   if (!impact) {

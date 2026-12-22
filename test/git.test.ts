@@ -2,7 +2,11 @@ vi.mock('../src/utils', () => ({
   filterRCTagsByBaseline: vi.fn(() => [{ name: 'v1.0.0-rc1' }]),
 }));
 
-import { parseCommitsOutput, parseTagsOutput } from '../src/git.js';
+import {
+  commitFromMessage,
+  parseCommitsOutput,
+  parseTagsOutput,
+} from '../src/git.js';
 
 describe('git module', () => {
   beforeEach(() => {
@@ -45,5 +49,34 @@ describe('git module', () => {
     expect(tags[0].name).toBe('v2.0.0');
     expect(tags[0].commit).toBe('commitsha2');
     expect(tags[0].author).toBe('Alice');
+  });
+
+  test('commitFromMessage handles a title only', () => {
+    expect(commitFromMessage('a1', 'feat: x')).toEqual({
+      sha: 'a1',
+      title: 'feat: x',
+      body: undefined,
+    });
+  });
+
+  test('commitFromMessage splits a title and a body', () => {
+    expect(commitFromMessage('a1', 'feat: x\n\nline 1\nline 2\n')).toEqual({
+      sha: 'a1',
+      title: 'feat: x',
+      body: 'line 1\nline 2',
+    });
+  });
+
+  test('commitFromMessage handles an empty or missing message', () => {
+    expect(commitFromMessage('a1', '')).toEqual({
+      sha: 'a1',
+      title: '',
+      body: undefined,
+    });
+    expect(commitFromMessage('a1', undefined)).toEqual({
+      sha: 'a1',
+      title: '',
+      body: undefined,
+    });
   });
 });

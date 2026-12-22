@@ -1,5 +1,5 @@
 name: semVersie
-description: Semantic versioning tool
+description: Semantic versioning tool for GitHub Actions and Forgejo Actions
 author: Ronald Philipsen
 
 # Add your action's branding here. This will appear on the GitHub Marketplace.
@@ -8,9 +8,13 @@ branding:
   color: gray-dark
 
 inputs:
-  github-token:
-    description: 'GitHub token for API access'
+  token:
+    description: 'Token for API access to the forge (GitHub or Forgejo)'
     default: ${{ github.token }}
+    required: false
+  github-token:
+    description: 'Deprecated, use "token". If set, it wins over "token".'
+    default: ''
     required: false
   build-metadata:
     description: Build metadata to append to the version, e.g. "build_45"

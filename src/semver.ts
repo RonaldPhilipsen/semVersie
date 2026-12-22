@@ -190,7 +190,7 @@ export class SemanticVersion {
 
     const match = version.match(semver);
     if (!match || !match.groups) {
-      core.info(`Version string "${version}" is not valid SemVer format.`);
+      core.debug(`Version string "${version}" is not valid SemVer format.`);
       return undefined;
     }
     const major = parseInt(match.groups.major, 10);

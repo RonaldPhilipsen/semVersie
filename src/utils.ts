@@ -1,37 +1,5 @@
 import { SemanticVersion } from './semver.js';
 
-// Lightweight LRU cache used by various modules. Stores arbitrary values.
-export class LRUCache<V> {
-  private map: Map<string, V>;
-
-  constructor() {
-    this.map = new Map();
-  }
-
-  get(key: string): V | undefined {
-    // Retrieve value without refreshing order when the stored value is
-    // explicitly `undefined`. Tests expect that storing `undefined` does
-    // not refresh the LRU ordering.
-    if (!this.map.has(key)) return undefined;
-    const v = this.map.get(key) as V | undefined;
-    if (v === undefined) return undefined;
-    // Move to the back to mark as most-recently used
-    this.map.delete(key);
-    this.map.set(key, v);
-    return v;
-  }
-
-  set(key: string, value: V): void {
-    // If key exists, delete first so insertion order is updated
-    if (this.map.has(key)) this.map.delete(key);
-    this.map.set(key, value);
-  }
-
-  delete(key: string): void {
-    this.map.delete(key);
-  }
-}
-
 /**
  * True when the tag parses as a version with a prerelease part, such as
  * v1.2.0-rc0. A prerelease tag is never the last release: bumping from it
@@ -39,6 +7,19 @@ export class LRUCache<V> {
  */
 export function isPrereleaseTag(name: string): boolean {
   return SemanticVersion.parse(name)?.prerelease !== undefined;
+}
+
+/** Highest tag that parses as a version and is not a prerelease. */
+export function pickLatestReleaseTag(names: string[]): string | undefined {
+  let best: { name: string; version: SemanticVersion } | undefined;
+  for (const name of names) {
+    const version = SemanticVersion.parse(name);
+    if (!version || version.prerelease !== undefined) continue;
+    if (!best || SemanticVersion.compare(version, best.version) > 0) {
+      best = { name, version };
+    }
+  }
+  return best?.name;
 }
 
 /**
@@ -81,5 +62,3 @@ export function filterRCTagsByBaseline(
 
   return results;
 }
-
-export default LRUCache;

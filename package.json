@@ -34,7 +34,9 @@
   "license": "MIT",
   "dependencies": {
     "@actions/core": "^3.0.0",
-    "@actions/github": "^9.0.0"
+    "@actions/github": "^9.0.0",
+    "@actions/http-client": "^4.0.1",
+    "undici": "^6.28.1"
   },
   "devDependencies": {
     "@eslint/compat": "2.1.1",

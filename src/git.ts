@@ -5,6 +5,17 @@ import { filterRCTagsByBaseline, isPrereleaseTag } from './utils.js';
 
 export type Commit = { sha: string; title: string; body?: string };
 
+/** Build a Commit from a full commit message: first line is the title, the rest is the body. */
+export function commitFromMessage(
+  sha: string,
+  message: string | undefined,
+): Commit {
+  const msg = message ?? '';
+  const title = msg ? msg.split('\n')[0] : '';
+  const body = msg ? msg.split('\n').slice(1).join('\n').trim() : undefined;
+  return { sha, title, body: body || undefined };
+}
+
 export type Tag = {
   name: string;
   commit: string;
