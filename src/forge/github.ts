@@ -12,6 +12,7 @@ const PER_PAGE = 100;
 type RawMergeRequest = {
   number: number;
   title: string;
+  body?: string | null;
   merged?: boolean;
   labels?: ({ name?: string } | string)[];
   base: { sha: string; ref: string };
@@ -22,6 +23,7 @@ function toMergeRequest(raw: RawMergeRequest): MergeRequest {
   return {
     number: raw.number,
     title: raw.title,
+    body: raw.body || undefined,
     merged: Boolean(raw.merged),
     labels: (raw.labels ?? []).map((l) =>
       typeof l === 'string' ? l : (l.name ?? ''),

@@ -3,6 +3,7 @@ import type { Commit } from '../git.js';
 export type MergeRequest = {
   number: number;
   title: string;
+  body?: string; // a BREAKING CHANGE in the body raises the impact
   labels: string[]; // label names
   merged: boolean;
   base: { sha: string; ref: string };

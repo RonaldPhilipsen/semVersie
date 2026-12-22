@@ -14,6 +14,7 @@ const MAX_PAGES = 200;
 type RawMergeRequest = {
   number: number;
   title: string;
+  body?: string | null;
   merged?: boolean;
   labels?: { name: string }[];
   base: { sha: string; ref: string };
@@ -24,6 +25,7 @@ function toMergeRequest(raw: RawMergeRequest): MergeRequest {
   return {
     number: raw.number,
     title: raw.title,
+    body: raw.body || undefined,
     merged: Boolean(raw.merged),
     labels: (raw.labels ?? []).map((l) => l.name),
     base: { sha: raw.base.sha, ref: raw.base.ref },

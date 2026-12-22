@@ -6,6 +6,7 @@ import { createForgejoForge } from '../../src/forge/forgejo.js';
 const pr = {
   number: 7,
   title: 'feat: x',
+  body: 'pr body',
   merged: true,
   labels: [{ name: 'release-candidate' }],
   base: { sha: 'b1', ref: 'main' },
@@ -14,6 +15,7 @@ const pr = {
 const mapped = {
   number: 7,
   title: 'feat: x',
+  body: 'pr body',
   merged: true,
   labels: ['release-candidate'],
   base: { sha: 'b1', ref: 'main' },
@@ -83,6 +85,28 @@ describe('forgejo adapter', () => {
     expect(result).toEqual(mapped);
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(`${BASE}/commits/abc/pull`);
+  });
+
+  test('findMergeRequestForCommit maps a null or empty body to undefined', async () => {
+    for (const body of [null, '']) {
+      const { forge } = setup([{ body: { ...pr, body } }]);
+      const result = await forge.findMergeRequestForCommit('abc');
+      expect(result?.number).toBe(7);
+      expect(result?.body).toBeUndefined();
+    }
+  });
+
+  test('getMergeRequestFromEvent maps a null body to undefined', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgejo-'));
+    const file = join(dir, 'event.json');
+    writeFileSync(
+      file,
+      JSON.stringify({ pull_request: { ...pr, body: null } }),
+    );
+    const { forge } = setup([], { ...ENV, FORGEJO_EVENT_PATH: file });
+    const result = forge.getMergeRequestFromEvent();
+    expect(result?.number).toBe(7);
+    expect(result?.body).toBeUndefined();
   });
 
   test('findMergeRequestForCommit searches open merge requests after a 404', async () => {

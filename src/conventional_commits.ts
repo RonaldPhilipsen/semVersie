@@ -58,10 +58,8 @@ export function getConventionalImpact(
     );
     return undefined;
   }
-  // MergeRequest has no body field; read a body only where the object has one.
-  const body = 'body' in object ? object.body : undefined;
-  if (body) {
-    const body_impact = ParseConventionalBody(body);
+  if (object.body) {
+    const body_impact = ParseConventionalBody(object.body);
     if (body_impact && body_impact > impact.impact) {
       core.info(
         `Body indicates higher impact (${Impact[body_impact]}) than title (${Impact[impact.impact]}), using body impact`,

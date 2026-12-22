@@ -30,6 +30,7 @@ vi.mock('@actions/github', () => ({
 const rawPr = {
   number: 5,
   title: 'feat: x',
+  body: 'pr body',
   merged: true,
   labels: [{ name: 'patch' }, { name: 'other' }],
   base: { sha: 'b1', ref: 'main', repo: {} },
@@ -38,6 +39,7 @@ const rawPr = {
 const mapped = {
   number: 5,
   title: 'feat: x',
+  body: 'pr body',
   merged: true,
   labels: ['patch', 'other'],
   base: { sha: 'b1', ref: 'main' },
@@ -66,6 +68,25 @@ describe('github adapter', () => {
   test('getMergeRequestFromEvent maps payload.event.pull_request', () => {
     mockContext.payload = { event: { pull_request: rawPr } };
     expect(forge().getMergeRequestFromEvent()).toEqual(mapped);
+  });
+
+  test('getMergeRequestFromEvent maps a null or empty body to undefined', () => {
+    for (const body of [null, '', undefined]) {
+      mockContext.payload = { pull_request: { ...rawPr, body } };
+      const result = forge().getMergeRequestFromEvent();
+      expect(result?.title).toBe('feat: x');
+      expect(result?.body).toBeUndefined();
+    }
+  });
+
+  test('findMergeRequestForCommit maps a null body to undefined', async () => {
+    rest.repos.listPullRequestsAssociatedWithCommit.mockResolvedValue({
+      data: [{ number: 5 }],
+    });
+    rest.pulls.get.mockResolvedValue({ data: { ...rawPr, body: null } });
+    const result = await forge().findMergeRequestForCommit('abc');
+    expect(result?.number).toBe(5);
+    expect(result?.body).toBeUndefined();
   });
 
   test('getMergeRequestFromEvent returns undefined without a pull request', () => {

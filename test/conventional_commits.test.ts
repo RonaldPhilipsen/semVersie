@@ -69,7 +69,7 @@ describe('conventional_commits.ts (parser) - concise coverage', () => {
     const pr = {
       title: 'feat: add new feature',
       body: 'This is the body.\n\nBREAKING CHANGE: incompatible API change.',
-    } as unknown as MergeRequest;
+    } as MergeRequest;
     const gi1 = getConventionalImpact(pr);
     expect(gi1).toBeDefined();
     expect(gi1!.impact).toBe(Impact.MAJOR);
@@ -77,7 +77,7 @@ describe('conventional_commits.ts (parser) - concise coverage', () => {
     const pr2 = {
       title: 'fix: bugfix',
       body: '',
-    } as unknown as MergeRequest;
+    } as MergeRequest;
 
     const gi2 = getConventionalImpact(pr2);
     expect(gi2).toBeDefined();
@@ -148,5 +148,20 @@ BREAKING CHANGE: changed API behavior.
 ---`;
 
     expect(ParseConventionalBody(body_with_release_notes)).toBe(Impact.MAJOR);
+  });
+});
+
+describe('getConventionalImpact with a merge request', () => {
+  test('a BREAKING CHANGE in the merge request body gives MAJOR', () => {
+    const mr: MergeRequest = {
+      number: 1,
+      title: 'feat: x',
+      body: 'BREAKING CHANGE: y',
+      labels: [],
+      merged: true,
+      base: { sha: 'b', ref: 'main' },
+      head: { sha: 'h', ref: 'feature' },
+    };
+    expect(getConventionalImpact(mr)?.impact).toBe(Impact.MAJOR);
   });
 });
