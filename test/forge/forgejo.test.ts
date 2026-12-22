@@ -132,6 +132,53 @@ describe('forgejo adapter', () => {
     ]);
   });
 
+  describe('search of open merge requests', () => {
+    function eventFile(payload: unknown): string {
+      const dir = mkdtempSync(join(tmpdir(), 'forgejo-'));
+      const file = join(dir, 'event.json');
+      writeFileSync(file, JSON.stringify(payload));
+      return file;
+    }
+
+    test('is skipped for a push to the default branch', async () => {
+      const file = eventFile({ repository: { default_branch: 'main' } });
+      const { forge, calls } = setup([{ status: 404, body: {} }], {
+        ...ENV,
+        FORGEJO_EVENT_PATH: file,
+        FORGEJO_REF: 'refs/heads/main',
+      });
+      expect(await forge.findMergeRequestForCommit('h1')).toBeUndefined();
+      expect(calls).toHaveLength(1);
+    });
+
+    test('runs for a push to another branch', async () => {
+      const file = eventFile({ repository: { default_branch: 'main' } });
+      const { forge, calls } = setup(
+        [
+          { status: 404, body: {} },
+          { body: [{ ...pr, merged: false }] },
+          { body: [] },
+        ],
+        {
+          ...ENV,
+          GITHUB_EVENT_PATH: file,
+          GITHUB_REF: 'refs/heads/feature',
+        },
+      );
+      expect((await forge.findMergeRequestForCommit('h1'))?.number).toBe(7);
+      expect(calls).toHaveLength(3);
+    });
+
+    test('runs when the event payload is missing', async () => {
+      const { forge, calls } = setup(
+        [{ status: 404, body: {} }, { body: [] }],
+        { ...ENV, FORGEJO_REF: 'refs/heads/main' },
+      );
+      expect(await forge.findMergeRequestForCommit('h1')).toBeUndefined();
+      expect(calls).toHaveLength(2);
+    });
+  });
+
   test('findMergeRequestForCommit returns undefined when nothing matches', async () => {
     const { forge } = setup([{ status: 404, body: {} }, { body: [] }]);
     expect(await forge.findMergeRequestForCommit('zzz')).toBeUndefined();
@@ -163,9 +210,69 @@ describe('forgejo adapter', () => {
     expect(calls).toHaveLength(1);
   });
 
-  test('listTagNames throws on a 401', async () => {
+  test('listTagNames throws on a 401 with the method, path and status', async () => {
     const { forge } = setup([{ status: 401, body: {} }]);
-    await expect(forge.listTagNames()).rejects.toThrow(/401/);
+    await expect(forge.listTagNames()).rejects.toThrow(
+      'Forgejo GET /repos/o/r/tags?page=1&limit=50 failed with status 401',
+    );
+  });
+
+  test('an error message never contains the token or the host', async () => {
+    const { forge } = setup([{ status: 401, body: {} }]);
+    const err = await forge.listTagNames().catch((e: Error) => e);
+    expect((err as Error).message).not.toContain('tok');
+    expect((err as Error).message).not.toContain('fj.test');
+  });
+
+  test('listTagNames rejects with the error of a failed request', async () => {
+    const boom = new Error('network down');
+    const fetchFn = vi.fn(async () => {
+      throw boom;
+    }) as unknown as typeof fetch;
+    const forge = createForgejoForge({ token: 'tok', env: ENV, fetchFn });
+    await expect(forge.listTagNames()).rejects.toBe(boom);
+  });
+
+  test('throws at once when the API URL variables are missing', () => {
+    expect(() =>
+      createForgejoForge({
+        token: 'tok',
+        env: { FORGEJO_REPOSITORY: 'o/r' },
+      }),
+    ).toThrow(/FORGEJO_API_URL.*GITHUB_API_URL/);
+  });
+
+  test('throws at once when the repository variables are missing', () => {
+    expect(() =>
+      createForgejoForge({
+        token: 'tok',
+        env: { FORGEJO_API_URL: 'https://fj.test/api/v1' },
+      }),
+    ).toThrow(/FORGEJO_REPOSITORY.*GITHUB_REPOSITORY/);
+  });
+
+  test('a label without a name is dropped', async () => {
+    const { forge } = setup([
+      { body: { ...pr, labels: [{ name: 'patch' }, {}, { name: '' }] } },
+    ]);
+    const result = await forge.findMergeRequestForCommit('abc');
+    expect(result?.labels).toEqual(['patch']);
+  });
+
+  test('getEventCommitSha reads FORGEJO_SHA, then GITHUB_SHA', () => {
+    expect(
+      setup([], {
+        ...ENV,
+        FORGEJO_SHA: 'f',
+        GITHUB_SHA: 'g',
+      }).forge.getEventCommitSha(),
+    ).toBe('f');
+    expect(
+      setup([], { ...ENV, GITHUB_SHA: 'g' }).forge.getEventCommitSha(),
+    ).toBe('g');
+    expect(
+      setup([], { ...ENV, FORGEJO_SHA: '' }).forge.getEventCommitSha(),
+    ).toBeUndefined();
   });
 
   test('paging stops with an error after 200 pages', async () => {
@@ -188,7 +295,9 @@ describe('forgejo adapter', () => {
     expect(commits).toEqual([
       { sha: 's1', title: 'fix: a', body: 'body text' },
     ]);
-    expect(calls[0].url).toBe(`${BASE}/pulls/7/commits?page=1&limit=50`);
+    expect(calls[0].url).toBe(
+      `${BASE}/pulls/7/commits?files=false&verification=false&page=1&limit=50`,
+    );
   });
 
   test('getFileContent decodes base64 and encodes the path', async () => {

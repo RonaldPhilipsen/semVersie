@@ -26,10 +26,10 @@ export const IMPACT_LABELS: LabelSpec[] = [
 /** Event first, then the commit lookup. A lookup error becomes a warning. */
 export async function resolveMergeRequest(
   forge: Forge,
-  sha: string | undefined,
 ): Promise<MergeRequest | undefined> {
   const fromEvent = forge.getMergeRequestFromEvent();
   if (fromEvent) return fromEvent;
+  const sha = forge.getEventCommitSha();
   if (!sha) return undefined;
   try {
     const found = await forge.findMergeRequestForCommit(sha);
@@ -49,7 +49,7 @@ async function localCommits(base: string, head: string): Promise<Commit[]> {
   try {
     return await git.getCommits(base, head);
   } catch (err) {
-    core.debug(`Local git lookup ${base}..${head} failed: ${String(err)}`);
+    core.warning(`Local git lookup ${base}..${head} failed: ${String(err)}`);
     return [];
   }
 }
@@ -90,8 +90,12 @@ export async function loadFile(
     const content = await readFile(path, 'utf8');
     core.info(`Found file locally: ${path}`);
     return content;
-  } catch {
-    core.debug(`File not found locally: ${path}`);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      core.debug(`File not found locally: ${path}`);
+    } else {
+      core.warning(`Failed to read ${path} locally: ${String(err)}`);
+    }
   }
   try {
     return await forge.getFileContent(path);

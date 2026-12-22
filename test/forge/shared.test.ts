@@ -31,6 +31,7 @@ function fakeForge(): Forge {
     findMergeRequestForCommit: vi.fn(),
     listMergeRequestCommits: vi.fn(),
     listTagNames: vi.fn(),
+    getEventCommitSha: vi.fn(),
     getFileContent: vi.fn(),
     ensureLabels: vi.fn(),
     addLabel: vi.fn(),
@@ -46,29 +47,32 @@ beforeEach(() => {
 describe('resolveMergeRequest', () => {
   test('resolveMergeRequest prefers the event', async () => {
     vi.mocked(forge.getMergeRequestFromEvent).mockReturnValue(mr);
-    expect(await resolveMergeRequest(forge, 'abc')).toBe(mr);
+    expect(await resolveMergeRequest(forge)).toBe(mr);
     expect(forge.findMergeRequestForCommit).not.toHaveBeenCalled();
   });
 
   test('resolveMergeRequest falls back to the commit lookup', async () => {
     vi.mocked(forge.getMergeRequestFromEvent).mockReturnValue(undefined);
+    vi.mocked(forge.getEventCommitSha).mockReturnValue('abc');
     vi.mocked(forge.findMergeRequestForCommit).mockResolvedValue(mr);
-    expect(await resolveMergeRequest(forge, 'abc')).toBe(mr);
+    expect(await resolveMergeRequest(forge)).toBe(mr);
     expect(forge.findMergeRequestForCommit).toHaveBeenCalledWith('abc');
   });
 
   test('resolveMergeRequest returns undefined without a sha', async () => {
     vi.mocked(forge.getMergeRequestFromEvent).mockReturnValue(undefined);
-    expect(await resolveMergeRequest(forge, undefined)).toBeUndefined();
+    vi.mocked(forge.getEventCommitSha).mockReturnValue(undefined);
+    expect(await resolveMergeRequest(forge)).toBeUndefined();
     expect(forge.findMergeRequestForCommit).not.toHaveBeenCalled();
   });
 
   test('resolveMergeRequest warns and returns undefined on a lookup error', async () => {
     vi.mocked(forge.getMergeRequestFromEvent).mockReturnValue(undefined);
+    vi.mocked(forge.getEventCommitSha).mockReturnValue('abc');
     vi.mocked(forge.findMergeRequestForCommit).mockRejectedValue(
       new Error('boom'),
     );
-    expect(await resolveMergeRequest(forge, 'abc')).toBeUndefined();
+    expect(await resolveMergeRequest(forge)).toBeUndefined();
     expect(core.warning).toHaveBeenCalledTimes(1);
   });
 });
@@ -83,6 +87,7 @@ describe('getMergeRequestCommits', () => {
     vi.mocked(git.getCommits).mockResolvedValue(commits);
     expect(await getMergeRequestCommits(forge, mr)).toBe(commits);
     expect(git.getCommits).toHaveBeenCalledWith('b1', 'h1');
+    expect(git.getCommits).toHaveBeenCalledTimes(1);
     expect(forge.listMergeRequestCommits).not.toHaveBeenCalled();
   });
 
@@ -92,6 +97,14 @@ describe('getMergeRequestCommits', () => {
     expect(await getMergeRequestCommits(forge, mr)).toBe(commits);
     expect(git.getCommits).toHaveBeenNthCalledWith(1, 'b1', 'h1');
     expect(git.getCommits).toHaveBeenNthCalledWith(2, 'main', 'feature');
+    expect(forge.listMergeRequestCommits).toHaveBeenCalledWith(7);
+  });
+
+  test('getMergeRequestCommits warns on a local git error and continues', async () => {
+    vi.mocked(git.getCommits).mockRejectedValue(new Error('bad ref'));
+    vi.mocked(forge.listMergeRequestCommits).mockResolvedValue(commits);
+    expect(await getMergeRequestCommits(forge, mr)).toBe(commits);
+    expect(core.warning).toHaveBeenCalledTimes(2);
     expect(forge.listMergeRequestCommits).toHaveBeenCalledWith(7);
   });
 
@@ -131,6 +144,26 @@ describe('loadFile', () => {
       await loadFile(forge, join(tmpdir(), 'semversie-does-not-exist', 'y')),
     ).toBeUndefined();
     expect(core.warning).toHaveBeenCalledTimes(1);
+  });
+
+  test('loadFile warns on a local read error other than ENOENT', async () => {
+    vi.mocked(forge.getFileContent).mockResolvedValue('remote');
+    const dir = await mkdtemp(join(tmpdir(), 'semversie-'));
+    try {
+      // Reading a directory fails with EISDIR.
+      expect(await loadFile(forge, dir)).toBe('remote');
+      expect(core.warning).toHaveBeenCalledTimes(1);
+      expect(forge.getFileContent).toHaveBeenCalledWith(dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('loadFile logs ENOENT at debug level only', async () => {
+    vi.mocked(forge.getFileContent).mockResolvedValue('remote');
+    await loadFile(forge, join(tmpdir(), 'semversie-does-not-exist', 'z'));
+    expect(core.warning).not.toHaveBeenCalled();
+    expect(core.debug).toHaveBeenCalled();
   });
 
   test('loadFile returns undefined for an empty path', async () => {

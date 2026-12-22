@@ -294,7 +294,7 @@ export async function run_forge(
   const tagName = pickLatestReleaseTag(tagNames);
   const last_release_version = get_last_release_version(tagName);
   core.info('Resolving pull request title...');
-  const pr = await resolveMergeRequest(forge, process.env.GITHUB_SHA);
+  const pr = await resolveMergeRequest(forge);
   let commits: Commit[];
   let impactRes: ImpactResult;
   if (!pr) {

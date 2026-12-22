@@ -92,6 +92,28 @@ describe('github adapter', () => {
     expect(result?.body).toBeUndefined();
   });
 
+  test('a label object without a name is dropped', () => {
+    mockContext.payload = {
+      pull_request: { ...rawPr, labels: [{ name: 'patch' }, {}, 'str'] },
+    };
+    expect(forge().getMergeRequestFromEvent()?.labels).toEqual([
+      'patch',
+      'str',
+    ]);
+  });
+
+  test('getEventCommitSha reads context.sha, then GITHUB_SHA', () => {
+    mockContext.sha = 'ctx';
+    expect(forge().getEventCommitSha()).toBe('ctx');
+    mockContext.sha = '';
+    vi.stubEnv('GITHUB_SHA', 'envsha');
+    expect(forge().getEventCommitSha()).toBe('envsha');
+    vi.stubEnv('GITHUB_SHA', '');
+    expect(forge().getEventCommitSha()).toBeUndefined();
+    vi.unstubAllEnvs();
+    mockContext.sha = undefined;
+  });
+
   test('getMergeRequestFromEvent returns undefined without a pull request', () => {
     mockContext.payload = { ref: 'x' };
     expect(forge().getMergeRequestFromEvent()).toBeUndefined();

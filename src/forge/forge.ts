@@ -15,6 +15,9 @@ export type LabelSpec = { name: string; color: string; description: string };
 export interface Forge {
   readonly name: string; // 'GitHub', 'Forgejo'. Used in log messages.
 
+  /** The commit of the event that started the run. */
+  getEventCommitSha(): string | undefined;
+
   /** The merge request in the event payload, if the event has one. */
   getMergeRequestFromEvent(): MergeRequest | undefined;
 

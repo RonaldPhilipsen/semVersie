@@ -17,7 +17,7 @@ type RawMergeRequest = {
   title: string;
   body?: string | null;
   merged?: boolean;
-  labels?: { name: string }[];
+  labels?: { name?: string }[];
   base: { sha: string; ref: string };
   head: { sha: string; ref: string };
 };
@@ -28,7 +28,9 @@ function toMergeRequest(raw: RawMergeRequest): MergeRequest {
     title: raw.title,
     body: raw.body || undefined,
     merged: Boolean(raw.merged),
-    labels: (raw.labels ?? []).map((l) => l.name),
+    labels: (raw.labels ?? [])
+      .map((l) => l.name)
+      .filter((name): name is string => Boolean(name)),
     base: { sha: raw.base.sha, ref: raw.base.ref },
     head: { sha: raw.head.sha, ref: raw.head.ref },
   };
@@ -37,12 +39,22 @@ function toMergeRequest(raw: RawMergeRequest): MergeRequest {
 export function createForgejoForge(options: ForgejoOptions): Forge {
   const env = options.env ?? process.env;
   const fetchFn = options.fetchFn ?? globalThis.fetch;
-  const apiUrl = (env.FORGEJO_API_URL || env.GITHUB_API_URL || '').replace(
-    /\/+$/,
-    '',
-  );
-  const repository = env.FORGEJO_REPOSITORY || env.GITHUB_REPOSITORY || '';
+  const rawApiUrl = env.FORGEJO_API_URL || env.GITHUB_API_URL;
+  if (!rawApiUrl) {
+    throw new Error(
+      'Forgejo API URL is missing: set FORGEJO_API_URL or GITHUB_API_URL.',
+    );
+  }
+  const repository = env.FORGEJO_REPOSITORY || env.GITHUB_REPOSITORY;
+  if (!repository) {
+    throw new Error(
+      'Forgejo repository is missing: set FORGEJO_REPOSITORY or GITHUB_REPOSITORY.',
+    );
+  }
+  const apiUrl = rawApiUrl.replace(/\/+$/, '');
   const repoUrl = `${apiUrl}/repos/${repository}`;
+  // The method and path of each response, for error messages (never the host).
+  const requests = new WeakMap<Response, string>();
 
   async function request(
     path: string,
@@ -59,12 +71,15 @@ export function createForgejoForge(options: ForgejoOptions): Forge {
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
     });
+    requests.set(res, `${method} /repos/${repository}${path}`);
     return res;
   }
 
   function ensureOk(res: Response, what: string): void {
     if (!res.ok) {
-      throw new Error(`Forgejo ${what} failed with status ${res.status}`);
+      throw new Error(
+        `Forgejo ${requests.get(res) ?? what} failed with status ${res.status}`,
+      );
     }
   }
 
@@ -72,6 +87,18 @@ export function createForgejoForge(options: ForgejoOptions): Forge {
     const res = await request(path);
     ensureOk(res, what);
     return (await res.json()) as T;
+  }
+
+  function readEvent():
+    | { repository?: { default_branch?: string }; pull_request?: unknown }
+    | undefined {
+    try {
+      const path = env.FORGEJO_EVENT_PATH || env.GITHUB_EVENT_PATH;
+      if (!path) return undefined;
+      return JSON.parse(readFileSync(path, 'utf8'));
+    } catch {
+      return undefined;
+    }
   }
 
   async function getAllPages<T>(path: string, what: string): Promise<T[]> {
@@ -91,11 +118,13 @@ export function createForgejoForge(options: ForgejoOptions): Forge {
   return {
     name: 'Forgejo',
 
+    getEventCommitSha() {
+      return env.FORGEJO_SHA || env.GITHUB_SHA || undefined;
+    },
+
     getMergeRequestFromEvent() {
       try {
-        const path = env.FORGEJO_EVENT_PATH || env.GITHUB_EVENT_PATH;
-        if (!path) return undefined;
-        const event = JSON.parse(readFileSync(path, 'utf8'));
+        const event = readEvent();
         if (!event?.pull_request) return undefined;
         return toMergeRequest(event.pull_request as RawMergeRequest);
       } catch {
@@ -109,6 +138,13 @@ export function createForgejoForge(options: ForgejoOptions): Forge {
         ensureOk(res, 'commit lookup');
         return toMergeRequest((await res.json()) as RawMergeRequest);
       }
+      // GitHub returns open pull requests only for a commit that is not on
+      // the default branch. Do the same.
+      const defaultBranch = readEvent()?.repository?.default_branch;
+      const ref = env.FORGEJO_REF || env.GITHUB_REF;
+      if (defaultBranch && ref === `refs/heads/${defaultBranch}`) {
+        return undefined;
+      }
       const open = await getAllPages<RawMergeRequest>(
         '/pulls?state=open',
         'open merge request list',
@@ -121,7 +157,10 @@ export function createForgejoForge(options: ForgejoOptions): Forge {
       const raw = await getAllPages<{
         sha: string;
         commit?: { message?: string };
-      }>(`/pulls/${number}/commits`, 'merge request commit list');
+      }>(
+        `/pulls/${number}/commits?files=false&verification=false`,
+        'merge request commit list',
+      );
       return raw.map((c) => commitFromMessage(c.sha, c.commit?.message));
     },
 

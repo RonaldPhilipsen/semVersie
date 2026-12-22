@@ -26,9 +26,9 @@ function toMergeRequest(raw: RawMergeRequest): MergeRequest {
     title: raw.title,
     body: raw.body || undefined,
     merged: Boolean(raw.merged),
-    labels: (raw.labels ?? []).map((l) =>
-      typeof l === 'string' ? l : (l.name ?? ''),
-    ),
+    labels: (raw.labels ?? [])
+      .map((l) => (typeof l === 'string' ? l : l.name))
+      .filter((name): name is string => Boolean(name)),
     base: { sha: raw.base.sha, ref: raw.base.ref },
     head: { sha: raw.head.sha, ref: raw.head.ref },
   };
@@ -41,6 +41,10 @@ export function createGitHubForge(options: GitHubOptions): Forge {
 
   return {
     name: 'GitHub',
+
+    getEventCommitSha() {
+      return github.context.sha || process.env.GITHUB_SHA || undefined;
+    },
 
     getMergeRequestFromEvent() {
       try {

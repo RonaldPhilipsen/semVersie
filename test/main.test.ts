@@ -1,15 +1,4 @@
 // Tests for getImpactFromMergeRequest and run() in src/main.ts (ESM-compatible mocking)
-// Per-file mock for @actions/github to avoid needing a shared setup file.
-const mockContext: any = {
-  repo: { owner: 'o', repo: 'r' },
-  ref: undefined,
-  payload: {},
-};
-const mockGetOctokit = vi.fn();
-vi.doMock('@actions/github', () => ({
-  context: mockContext,
-  getOctokit: (...args: any[]) => mockGetOctokit(...args),
-}));
 import { SemanticVersion, Impact } from '../src/semver.js';
 import type { Forge, MergeRequest } from '../src/forge/forge.js';
 
@@ -21,6 +10,7 @@ function fakeForge(overrides: Partial<Forge> = {}): Forge {
     findMergeRequestForCommit: vi.fn(async () => undefined),
     listMergeRequestCommits: vi.fn(async () => []),
     listTagNames: vi.fn(async () => []),
+    getEventCommitSha: vi.fn(() => undefined),
     getFileContent: vi.fn(async () => undefined),
     ensureLabels: vi.fn(async () => {}),
     addLabel: vi.fn(async () => {}),
@@ -200,6 +190,34 @@ describe('getImpactFromMergeRequest - concise scenarios', () => {
       expect(coreMock.setOutput).toHaveBeenCalledWith('tag', 'v1.2.4');
       expect(coreMock.setOutput).toHaveBeenCalledWith('version', '1.2.4');
       expect(getCommits).toHaveBeenCalledWith('v1.2.3', 'HEAD');
+    });
+
+    test('forge mode without merge request and tag uses HEAD~100', async () => {
+      const coreMock = {
+        info: vi.fn(),
+        debug: vi.fn(),
+        warning: vi.fn(),
+        error: vi.fn(),
+        setFailed: vi.fn(),
+        getInput: vi.fn(() => ''),
+        getBooleanInput: vi.fn(() => false),
+        setOutput: vi.fn(),
+        summary: {
+          addHeading: vi.fn(() => ({
+            addTable: vi.fn(() => ({ addRaw: vi.fn(), write: vi.fn() })),
+          })),
+          write: vi.fn(),
+        },
+      } as any;
+
+      vi.resetModules();
+      const forge = fakeForge({ listTagNames: async () => [] });
+      const { getCommits } = mockForgeModules(forge, []);
+      vi.doMock('@actions/core', () => coreMock);
+      const mod = await import('../src/main.js');
+      await mod.run();
+
+      expect(getCommits).toHaveBeenCalledWith('HEAD~100', 'HEAD');
     });
 
     test('happy path -> outputs tag and version', async () => {
