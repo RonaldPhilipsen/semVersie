@@ -4,7 +4,7 @@ import {
   ParseConventionalBody,
   getConventionalImpact,
 } from '../src/conventional_commits.js';
-import { PullRequest } from '../src/github.js';
+import type { MergeRequest } from '../src/forge/forge.js';
 import { Impact } from '../src/semver.js';
 
 describe('ParseSemanticTitle', () => {
@@ -69,7 +69,7 @@ describe('conventional_commits.ts (parser) - concise coverage', () => {
     const pr = {
       title: 'feat: add new feature',
       body: 'This is the body.\n\nBREAKING CHANGE: incompatible API change.',
-    } as PullRequest;
+    } as unknown as MergeRequest;
     const gi1 = getConventionalImpact(pr);
     expect(gi1).toBeDefined();
     expect(gi1!.impact).toBe(Impact.MAJOR);
@@ -77,7 +77,7 @@ describe('conventional_commits.ts (parser) - concise coverage', () => {
     const pr2 = {
       title: 'fix: bugfix',
       body: '',
-    } as PullRequest;
+    } as unknown as MergeRequest;
 
     const gi2 = getConventionalImpact(pr2);
     expect(gi2).toBeDefined();

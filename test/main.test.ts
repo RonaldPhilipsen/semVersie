@@ -1,4 +1,4 @@
-// Tests for getImpactFromGithub in src/main.ts (ESM-compatible mocking)
+// Tests for getImpactFromMergeRequest and run() in src/main.ts (ESM-compatible mocking)
 // Per-file mock for @actions/github to avoid needing a shared setup file.
 const mockContext: any = {
   repo: { owner: 'o', repo: 'r' },
@@ -11,10 +11,76 @@ vi.doMock('@actions/github', () => ({
   getOctokit: (...args: any[]) => mockGetOctokit(...args),
 }));
 import { SemanticVersion, Impact } from '../src/semver.js';
+import type { Forge, MergeRequest } from '../src/forge/forge.js';
 
-describe('getImpactFromGithub - concise scenarios', () => {
+/** A fake Forge. Every method is a vi.fn; pass overrides for the ones a test needs. */
+function fakeForge(overrides: Partial<Forge> = {}): Forge {
+  return {
+    name: 'Fake',
+    getMergeRequestFromEvent: vi.fn(() => undefined),
+    findMergeRequestForCommit: vi.fn(async () => undefined),
+    listMergeRequestCommits: vi.fn(async () => []),
+    listTagNames: vi.fn(async () => []),
+    getFileContent: vi.fn(async () => undefined),
+    ensureLabels: vi.fn(async () => {}),
+    addLabel: vi.fn(async () => {}),
+    ...overrides,
+  };
+}
+
+/** Make run() use this forge (or local git when forge is undefined), and stub local git. */
+function mockForgeModules(forge: Forge | undefined, commits: any[] = []) {
+  const getCommits = vi.fn(async () => commits);
+  vi.doMock('../src/forge/select.js', () => ({
+    resolveToken: () => (forge ? 'tok' : undefined),
+    createForge: vi.fn(() => forge),
+  }));
+  vi.doMock('../src/git.js', () => ({
+    getCommits,
+    getFileContent: async () => undefined,
+    getLatestTag: async () => undefined,
+    getReleaseCandidates: async () => [],
+  }));
+  return { getCommits };
+}
+
+function mergeRequest(overrides: Partial<MergeRequest> = {}): MergeRequest {
+  return {
+    number: 1,
+    title: 'chore: x',
+    labels: [],
+    merged: false,
+    base: { ref: 'main', sha: 'b' },
+    head: { ref: 'b', sha: 's' },
+    ...overrides,
+  };
+}
+
+function makeCore(getBooleanInput: (name: string) => boolean = () => false) {
+  return {
+    info: vi.fn(),
+    debug: vi.fn(),
+    warning: vi.fn(),
+    error: vi.fn(),
+    setFailed: vi.fn(),
+    getInput: vi.fn(() => ''),
+    getBooleanInput: vi.fn(getBooleanInput),
+    setOutput: vi.fn(),
+    summary: {
+      addHeading: vi.fn(() => ({
+        addTable: vi.fn(() => ({ addRaw: vi.fn(), write: vi.fn() })),
+      })),
+      write: vi.fn(),
+    },
+  } as any;
+}
+
+describe('getImpactFromMergeRequest - concise scenarios', () => {
   beforeEach(() => {
     vi.resetModules();
+    // vi.doMock registrations outlive resetModules; drop the per-test ones.
+    vi.doUnmock('../src/conventional_commits.js');
+    vi.doUnmock('../src/forge/shared.js');
   });
 
   test('PR title impact can override higher commit impact and warns', async () => {
@@ -39,26 +105,10 @@ describe('getImpactFromGithub - concise scenarios', () => {
       getConventionalImpact: mockedGetConventionalImpact,
     }));
 
-    vi.doMock('../src/github.js', () => ({
-      getLatestTag: async () => undefined,
-      getPrCommits: mockedGetPrCommits,
-      getPrFromContext: () => undefined,
-      getPrFromContextOrLatestCommit: () => undefined,
-      getReleaseCandidatesSinceLatestRelease: async () => [],
-      getReleaseCandidates: async () => [],
-      getFileContent: async () => undefined,
-    }));
-
     const mod = await import('../src/main.js');
-    const { getImpactFromGithub } = mod;
-    const pr = {
-      number: 1,
-      title: 'chore: trivial',
-      body: '',
-      head: { ref: 'x', sha: 's' },
-      labels: [],
-    } as any;
-    const res = await getImpactFromGithub(pr, await mockedGetPrCommits());
+    const { getImpactFromMergeRequest } = mod;
+    const pr = mergeRequest({ title: 'chore: trivial' });
+    const res = await getImpactFromMergeRequest(pr, await mockedGetPrCommits());
     expect(res.finalImpact?.impact).toBe(Impact.PATCH);
     expect(res.warning).toBeDefined();
   });
@@ -81,19 +131,18 @@ describe('getImpactFromGithub - concise scenarios', () => {
       } as any;
 
       vi.resetModules();
-      process.env.GITHUB_TOKEN = 'tok';
 
-      // mock github.getLatestRelease to return unparsable name
-      // mock github behavior via unstable_mockModule (module will be imported by main)
-
-      vi.doMock('../src/github.js', () => ({
+      // The forge path ignores tags that do not parse (pickLatestReleaseTag),
+      // so an unparsable latest tag can only come from local git mode.
+      vi.doMock('../src/forge/select.js', () => ({
+        resolveToken: () => undefined,
+        createForge: vi.fn(),
+      }));
+      vi.doMock('../src/git.js', () => ({
         getLatestTag: async () => ({ name: 'not-a-version' }),
-        getPrFromContext: () => undefined,
-        getPrFromContextOrLatestCommit: () => undefined,
-        getPrCommits: async () => [],
-        getReleaseCandidatesSinceLatestRelease: async () => [],
-        getReleaseCandidates: async () => [],
+        getCommits: async () => [],
         getFileContent: async () => undefined,
+        getReleaseCandidates: async () => [],
       }));
       // mock core
 
@@ -124,22 +173,11 @@ describe('getImpactFromGithub - concise scenarios', () => {
       } as any;
 
       vi.resetModules();
-      process.env.GITHUB_TOKEN = 'tok';
 
-      vi.doMock('../src/github.js', () => ({
-        getLatestTag: async () => ({ name: 'v1.2.3' }),
-        getPrFromContext: () => undefined,
-        getPrFromContextOrLatestCommit: async () => undefined,
-        getPrCommits: async () => [],
-        getCommitsSinceLastTag: async () => [
-          { sha: 'abc1234', title: 'fix: something broke', body: undefined },
-        ],
-        getReleaseCandidatesSinceLatestRelease: async () => [],
-        getReleaseCandidates: async () => [],
-        getFileContent: async () => undefined,
-        ensureImpactLabels: async () => {},
-        addImpactLabelToPr: async () => {},
-      }));
+      const forge = fakeForge({ listTagNames: async () => ['v1.2.3'] });
+      const { getCommits } = mockForgeModules(forge, [
+        { sha: 'abc1234', title: 'fix: something broke', body: undefined },
+      ]);
 
       vi.doMock('../src/conventional_commits.js', () => ({
         getConventionalImpact: (obj: any) => {
@@ -161,6 +199,7 @@ describe('getImpactFromGithub - concise scenarios', () => {
       expect(coreMock.setOutput).toHaveBeenCalledWith('release', true);
       expect(coreMock.setOutput).toHaveBeenCalledWith('tag', 'v1.2.4');
       expect(coreMock.setOutput).toHaveBeenCalledWith('version', '1.2.4');
+      expect(getCommits).toHaveBeenCalledWith('v1.2.3', 'HEAD');
     });
 
     test('happy path -> outputs tag and version', async () => {
@@ -182,30 +221,17 @@ describe('getImpactFromGithub - concise scenarios', () => {
       } as any;
 
       vi.resetModules();
-      process.env.GITHUB_TOKEN = 'tok';
 
-      const pr = {
-        number: 5,
-        title: 'chore: x',
-        body: '',
-        head: { ref: 'b', sha: 's' },
-        labels: [],
-      };
+      const pr = mergeRequest({ number: 5, title: 'chore: x' });
 
-      // mock github and conventional_commits
-      // mock github and conventional_commits and patch core
+      // mock the forge and conventional_commits and patch core
 
-      vi.doMock('../src/github.js', () => ({
-        getLatestTag: async () => ({ name: 'v1.2.3' }),
-        getPrFromContext: () => pr,
-        getPrFromContextOrLatestCommit: () => pr,
-        getPrCommits: async () => [],
-        getReleaseCandidatesSinceLatestRelease: async () => [],
-        getReleaseCandidates: async () => [],
-        getFileContent: async () => undefined,
-        ensureImpactLabels: async () => {},
-        addImpactLabelToPr: async () => {},
-      }));
+      mockForgeModules(
+        fakeForge({
+          listTagNames: async () => ['v1.2.3'],
+          getMergeRequestFromEvent: () => pr,
+        }),
+      );
 
       vi.doMock('../src/conventional_commits.js', () => ({
         getConventionalImpact: () => ({ type: 'fix', impact: Impact.PATCH }),
@@ -243,35 +269,21 @@ describe('getImpactFromGithub - concise scenarios', () => {
       } as any;
 
       vi.resetModules();
-      process.env.GITHUB_TOKEN = 'tok';
 
-      const pr = {
+      const pr = mergeRequest({
         number: 42,
         title: 'feat: new',
-        body: '',
-        head: { ref: 'b', sha: 's' },
-        labels: [{ name: 'release-candidate' }],
-      };
+        labels: ['release-candidate'],
+      });
 
-      // mock github to provide baseline v1.0.0 and existing rc tags for 1.0.1
+      // mock the forge to provide baseline v1.0.0 and existing rc tags for 1.0.1
 
-      vi.doMock('../src/github.js', () => ({
-        getLatestTag: async () => ({ name: 'v1.0.0' }),
-        getPrFromContext: () => pr,
-        getPrFromContextOrLatestCommit: () => pr,
-        getPrCommits: async () => [],
-        getReleaseCandidatesSinceLatestRelease: async () => [
-          { name: 'v1.0.1-rc.0' },
-          { name: 'v1.0.1-rc.1' },
-        ],
-        getReleaseCandidates: async () => [
-          { name: 'v1.0.1-rc.0' },
-          { name: 'v1.0.1-rc.1' },
-        ],
-        getFileContent: async () => undefined,
-        ensureImpactLabels: async () => {},
-        addImpactLabelToPr: async () => {},
-      }));
+      mockForgeModules(
+        fakeForge({
+          listTagNames: async () => ['v1.0.0', 'v1.0.1-rc.0', 'v1.0.1-rc.1'],
+          getMergeRequestFromEvent: () => pr,
+        }),
+      );
 
       // mock conventional_commits to give a PATCH impact (1)
 
@@ -300,9 +312,8 @@ describe('getImpactFromGithub - concise scenarios', () => {
       expect(next).toBe(2);
     });
 
-    test('add-pr-label enabled calls ensureImpactLabels and addImpactLabelToPr', async () => {
-      const ensureLabelsCalled = vi.fn();
-      const addLabelCalled = vi.fn();
+    test('add-pr-label enabled calls applyImpactLabel', async () => {
+      const applyImpactLabel = vi.fn();
 
       const coreMock = {
         info: vi.fn(),
@@ -326,25 +337,16 @@ describe('getImpactFromGithub - concise scenarios', () => {
       } as any;
 
       vi.resetModules();
-      process.env.GITHUB_TOKEN = 'tok';
 
-      const pr = {
-        number: 10,
-        title: 'feat: new feature',
-        body: '',
-        head: { ref: 'b', sha: 's' },
-        labels: [],
-      };
-
-      vi.doMock('../src/github.js', () => ({
-        getLatestTag: async () => ({ name: 'v1.0.0' }),
-        getPrFromContext: () => pr,
-        getPrFromContextOrLatestCommit: () => pr,
-        getPrCommits: async () => [],
-        getReleaseCandidates: async () => [],
-        getFileContent: async () => undefined,
-        ensureImpactLabels: ensureLabelsCalled,
-        addImpactLabelToPr: addLabelCalled,
+      const pr = mergeRequest({ number: 10, title: 'feat: new feature' });
+      const forge = fakeForge({
+        listTagNames: async () => ['v1.0.0'],
+        getMergeRequestFromEvent: () => pr,
+      });
+      mockForgeModules(forge);
+      vi.doMock('../src/forge/shared.js', async (importOriginal) => ({
+        ...(await importOriginal<typeof import('../src/forge/shared.js')>()),
+        applyImpactLabel,
       }));
 
       vi.doMock('../src/conventional_commits.js', () => ({
@@ -356,9 +358,8 @@ describe('getImpactFromGithub - concise scenarios', () => {
       await mod.run();
 
       // Verify that label functions were called
-      expect(ensureLabelsCalled).toHaveBeenCalledWith('tok', 'semVersie:');
-      expect(addLabelCalled).toHaveBeenCalledWith(
-        'tok',
+      expect(applyImpactLabel).toHaveBeenCalledWith(
+        forge,
         10,
         'minor',
         'semVersie:',
@@ -366,8 +367,7 @@ describe('getImpactFromGithub - concise scenarios', () => {
     });
 
     test('add-pr-label with NOIMPACT adds no-impact label', async () => {
-      const ensureLabelsCalled = vi.fn();
-      const addLabelCalled = vi.fn();
+      const applyImpactLabel = vi.fn();
 
       const coreMock = {
         info: vi.fn(),
@@ -390,25 +390,16 @@ describe('getImpactFromGithub - concise scenarios', () => {
       } as any;
 
       vi.resetModules();
-      process.env.GITHUB_TOKEN = 'tok';
 
-      const pr = {
-        number: 42,
-        title: 'docs: update readme',
-        body: '',
-        head: { ref: 'b', sha: 's' },
-        labels: [],
-      };
-
-      vi.doMock('../src/github.js', () => ({
-        getLatestTag: async () => ({ name: 'v1.0.0' }),
-        getPrFromContext: () => pr,
-        getPrFromContextOrLatestCommit: () => pr,
-        getPrCommits: async () => [],
-        getReleaseCandidates: async () => [],
-        getFileContent: async () => undefined,
-        ensureImpactLabels: ensureLabelsCalled,
-        addImpactLabelToPr: addLabelCalled,
+      const pr = mergeRequest({ number: 42, title: 'docs: update readme' });
+      const forge = fakeForge({
+        listTagNames: async () => ['v1.0.0'],
+        getMergeRequestFromEvent: () => pr,
+      });
+      mockForgeModules(forge);
+      vi.doMock('../src/forge/shared.js', async (importOriginal) => ({
+        ...(await importOriginal<typeof import('../src/forge/shared.js')>()),
+        applyImpactLabel,
       }));
 
       vi.doMock('../src/conventional_commits.js', () => ({
@@ -423,8 +414,134 @@ describe('getImpactFromGithub - concise scenarios', () => {
       await mod.run();
 
       // Verify that label functions were called with no-impact
-      expect(ensureLabelsCalled).toHaveBeenCalledWith('tok', '');
-      expect(addLabelCalled).toHaveBeenCalledWith('tok', 42, 'noimpact', '');
+      expect(applyImpactLabel).toHaveBeenCalledWith(forge, 42, 'noimpact', '');
+    });
+
+    test('run_forge fails with no outputs when the tag list fails', async () => {
+      const coreMock = makeCore();
+      vi.resetModules();
+      mockForgeModules(
+        fakeForge({
+          listTagNames: vi.fn(async () => {
+            throw new Error('401');
+          }),
+          getMergeRequestFromEvent: () =>
+            mergeRequest({ title: 'feat: x', merged: true }),
+        }),
+      );
+      vi.doMock('@actions/core', () => coreMock);
+      const mod = await import('../src/main.js');
+      await mod.run();
+
+      expect(coreMock.setFailed).toHaveBeenCalledWith('Error: 401');
+      expect(coreMock.setOutput).not.toHaveBeenCalled();
+    });
+
+    test('run_forge starts from v0.0.0 for an empty tag list', async () => {
+      const coreMock = makeCore();
+      vi.resetModules();
+      mockForgeModules(
+        fakeForge({
+          listTagNames: async () => [],
+          getMergeRequestFromEvent: () =>
+            mergeRequest({ title: 'feat: x', merged: true }),
+        }),
+      );
+      vi.doMock('@actions/core', () => coreMock);
+      const mod = await import('../src/main.js');
+      await mod.run();
+
+      expect(coreMock.setFailed).not.toHaveBeenCalled();
+      expect(coreMock.setOutput).toHaveBeenCalledWith('tag', 'v0.1.0');
+      expect(coreMock.setOutput).toHaveBeenCalledWith('release', true);
+    });
+
+    test('run_forge picks the latest release tag from an unordered list', async () => {
+      const coreMock = makeCore();
+      vi.resetModules();
+      mockForgeModules(
+        fakeForge({
+          listTagNames: async () => [
+            'v1.2.0',
+            'latest',
+            'v1.10.0',
+            'v2.0.0-rc0',
+          ],
+          getMergeRequestFromEvent: () =>
+            mergeRequest({ title: 'fix: y', merged: true }),
+        }),
+      );
+      vi.doMock('@actions/core', () => coreMock);
+      const mod = await import('../src/main.js');
+      await mod.run();
+
+      expect(coreMock.setFailed).not.toHaveBeenCalled();
+      expect(coreMock.setOutput).toHaveBeenCalledWith('tag', 'v1.10.1');
+    });
+
+    test('run_forge numbers a release candidate from the tag list', async () => {
+      const coreMock = makeCore();
+      vi.resetModules();
+      mockForgeModules(
+        fakeForge({
+          listTagNames: async () => ['v1.0.0', 'v1.1.0-rc0'],
+          getMergeRequestFromEvent: () =>
+            mergeRequest({
+              title: 'feat: z',
+              merged: false,
+              labels: ['release-candidate'],
+            }),
+        }),
+      );
+      vi.doMock('@actions/core', () => coreMock);
+      const mod = await import('../src/main.js');
+      await mod.run();
+
+      expect(coreMock.setFailed).not.toHaveBeenCalled();
+      expect(coreMock.setOutput).toHaveBeenCalledWith('tag', 'v1.1.0-rc1');
+      expect(coreMock.setOutput).toHaveBeenCalledWith('prerelease', true);
+    });
+
+    test('run_forge calls listTagNames once', async () => {
+      const coreMock = makeCore();
+      vi.resetModules();
+      const listTagNames = vi.fn(async () => ['v1.0.0', 'v1.1.0-rc0']);
+      mockForgeModules(
+        fakeForge({
+          listTagNames,
+          getMergeRequestFromEvent: () =>
+            mergeRequest({
+              title: 'feat: z',
+              merged: false,
+              labels: ['release-candidate'],
+            }),
+        }),
+      );
+      vi.doMock('@actions/core', () => coreMock);
+      const mod = await import('../src/main.js');
+      await mod.run();
+
+      expect(listTagNames).toHaveBeenCalledTimes(1);
+    });
+
+    test('run_forge logs the forge name', async () => {
+      const coreMock = makeCore();
+      vi.resetModules();
+      mockForgeModules(
+        fakeForge({
+          name: 'Forgejo',
+          listTagNames: async () => ['v1.0.0'],
+          getMergeRequestFromEvent: () =>
+            mergeRequest({ title: 'fix: y', merged: true }),
+        }),
+      );
+      vi.doMock('@actions/core', () => coreMock);
+      const mod = await import('../src/main.js');
+      await mod.run();
+
+      expect(coreMock.info).toHaveBeenCalledWith(
+        expect.stringContaining('Forgejo'),
+      );
     });
   });
 });
